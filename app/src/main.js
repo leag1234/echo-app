@@ -1,0 +1,2046 @@
+// Echo (OpenContact) web client UI. Plain DOM, no framework, no build step.
+import { Client, decodeInvite, encodeInvite, decodeLinkOffer, b64u, DEFAULT_RELAYS, REACTIONS, isDomain, verifyBotOperator, looksOfficial, EPHEMERAL_TTLS } from "./proto.js";
+import { openStore } from "./store.js";
+import { prepareFile, MAX_FILE_BYTES } from "./media.js";
+import { t, setLang, getLang, detectLang, locale, LANGS, formatLocale, hourCycle, setClock, setRegion, REGIONS } from "./i18n.js";
+import { newVapid, PUSH_FORWARDERS, DIRECT_PUSH_HOSTS } from "./push.js";
+import { Calls, RINGTONE_NAMES, DEFAULT_RINGTONE, previewRingtone } from "./call.js";
+
+const params = new URLSearchParams(location.search);
+const profile = params.get("p") || "default"; // dev only: several identities in one browser
+const root = document.getElementById("app");
+const INVITE_KEY = `oc-invite-${profile}`;
+const LINK_KEY = `oc-link-${profile}`;
+const LANG_KEY = "oc-lang"; // copy of the language preference, readable before unlocking (boot.js reads it too)
+
+let client;
+let view = { name: "home" };
+let relayStatus = [];
+let notices = [];
+const peeks = new Map(); // invite secret -> { entry, started } while an invitation is being looked at
+
+// --- tiny DOM helper ---------------------------------------------------------------
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : String(c));
+  return el;
+}
+const fmtTime = (ts) => new Date(ts).toLocaleTimeString(formatLocale(), { hour: "numeric", minute: "2-digit", hourCycle: hourCycle() });
+const go = (v) => { view = v; render(); };
+const back = (v = { name: "home" }) => h("button", { class: "back icon-btn", "aria-label": t("common.back"), onclick: () => go(v) }, icon("arrow-left"));
+const convTitle = (c) => (c.kind === "group" ? c.name : c.label || c.peerName);
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const canShare = typeof navigator.share === "function";
+const canPick = "contacts" in navigator && typeof navigator.contacts?.select === "function";
+const startedAt = Date.now();
+
+// --- icons (Lucide subset in icons/sprite.svg, see tools/icons.py) and the seal -------------------------
+const SVGNS = "http://www.w3.org/2000/svg";
+function svgUse(id, cls) {
+  const u = document.createElementNS(SVGNS, "use");
+  u.setAttribute("href", `icons/sprite.svg#${id}`);
+  if (cls) u.setAttribute("class", cls);
+  return u;
+}
+function icon(name, cls = "") {
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("class", `i${cls ? ` ${cls}` : ""}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.append(svgUse(name));
+  return svg;
+}
+// The seal: scallop in --seal, envelope in --on-seal (two symbols, each takes its colour from CSS).
+function seal(cls = "") {
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("class", `seal${cls ? ` ${cls}` : ""}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.append(svgUse("seal-shape", "seal-bg"), svgUse("seal-mark", "seal-fg"));
+  return svg;
+}
+// Ephemeral messages erased by the protocol: their decrypted files go from memory too.
+function onErase(gone) {
+  for (const x of gone) {
+    const f = x.file?.x;
+    if (f && blobUrls.has(f)) { URL.revokeObjectURL(blobUrls.get(f)); blobUrls.delete(f); blobLoads.delete(f); waveforms.delete(f); }
+  }
+}
+// The app's logo (the dragonfly icon): welcome, invitations, empty states.
+const appLogo = (cls = "") => h("img", { class: `app-logo${cls ? ` ${cls}` : ""}`, src: "img/echo-icon.svg", alt: "", width: 64, height: 64 });
+// Prairie theme: one hue per conversation, from a hash of the conversation tag (the same on every
+// device of every member), unless chosen on this device. Ignored by the other themes (CSS only).
+const HUES = ["cornflower", "poppy", "buttercup", "sage", "lavender", "sea"];
+const hashHue = (x) => { let n = 0; for (const ch of String(x || "")) n = (n * 31 + ch.codePointAt(0)) >>> 0; return HUES[n % HUES.length]; };
+const hueOf = (c) => (c ? client.prefs.hues?.[c.id] || hashHue(c.tag || c.id) : null);
+
+// --- look and feel: avatars, dates, little moments -------------------------------------------------
+const EMOJIS = "😀 😂 🥲 😊 😍 🥰 😘 😉 😎 🤔 😮 😢 😭 😡 🥳 😴 🤗 🙃 👍 👎 👏 🙏 💪 🤝 👋 ✌️ 👀 ❤️ 🧡 💛 💚 💙 💜 🔥 ✨ 🎉 🎂 🎁 ☀️ 🌙 ⭐ 🌈 🍕 ☕ 🍷 ⚽ 🚗 ✈️ 🏠 📷 🎵 ✅ ❌ ❓ 💯".split(" ");
+const AVATARS = "🦊 🐻 🐼 🦁 🐸 🐙 🦉 🐝 🌻 🚀 🎸 ☕".split(" ");
+const colorIdx = (s) => { let x = 0; for (const ch of String(s || "?")) x = (x * 31 + ch.codePointAt(0)) >>> 0; return x % 8; };
+// Sizes: default 52 (list), small 40 (headers, members), big 64 (invitation, profile), huge 96 (group details).
+function avatar(name, emoji, { group = false, small = false, big = false, huge = false, verified = false, bot = false, pending = false, hue = null } = {}) {
+  const cls = ["avatar", `av-${colorIdx(name) + 1}`, group && "group", small && "small", big && "big", huge && "huge", emoji && "emoji", bot && "bot", pending && "pending", hue && "hued"].filter(Boolean).join(" ");
+  const el = h("span", { class: cls, "aria-hidden": "true", "data-hue": hue }, emoji || [...(name || "?").trim()][0]?.toUpperCase() || "?");
+  const wrap = verified || group ? h("span", { class: `avatar-wrap${small ? " small" : ""}${big ? " big" : ""}${huge ? " huge" : ""}` }, el) : el;
+  if (verified) wrap.append(h("span", { class: "verified-dot", title: t("verify.verified") }, icon("check")));
+  return wrap;
+}
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+function fmtWhen(ts) {
+  const now = Date.now();
+  if (sameDay(ts, now)) return fmtTime(ts);
+  if (sameDay(ts, now - 86400000)) return t("date.yesterdayShort");
+  if (now - ts < 6 * 86400000) return new Date(ts).toLocaleDateString(formatLocale(), { weekday: "short" });
+  return new Date(ts).toLocaleDateString(formatLocale(), { day: "numeric", month: "short" });
+}
+// A time to come (scheduled messages): "Today 18:00", "Tomorrow 09:00", "Tue 3 Dec 09:00".
+function fmtFuture(ts) {
+  const now = Date.now();
+  const day = sameDay(ts, now) ? t("date.today") : sameDay(ts, now + 86400000) ? t("date.tomorrow")
+    : new Date(ts).toLocaleDateString(formatLocale(), { weekday: "short", day: "numeric", month: "short" });
+  return `${day} ${fmtTime(ts)}`;
+}
+function dayLabel(ts) {
+  const now = Date.now();
+  if (sameDay(ts, now)) return t("date.today");
+  if (sameDay(ts, now - 86400000)) return t("date.yesterday");
+  return new Date(ts).toLocaleDateString(formatLocale(), { weekday: "long", day: "numeric", month: "long" });
+}
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const buzz = (p) => { try { navigator.vibrate?.(p); } catch {} };
+// The seal pressed onto the screen (verify success): quiet, short, a still seal under reduced motion.
+function sealMoment() {
+  const s = seal("seal-press");
+  document.body.append(s);
+  setTimeout(() => s.remove(), 1700);
+}
+function confetti() {
+  if (reducedMotion()) return;
+  const box = h("div", { class: "confetti", "aria-hidden": "true" });
+  for (let i = 0; i < 36; i++) {
+    const p = h("span", { class: `piece c${i % 8}` });
+    p.style.setProperty("--x", `${Math.round((Math.random() - 0.5) * 340)}px`);
+    p.style.setProperty("--y", `${Math.round(-180 - Math.random() * 260)}px`);
+    p.style.setProperty("--r", `${Math.round(Math.random() * 720 - 360)}deg`);
+    p.style.setProperty("--d", `${(Math.random() * 0.25).toFixed(2)}s`);
+    box.append(p);
+  }
+  document.body.append(box);
+  setTimeout(() => box.remove(), 1900);
+}
+const snippet = (x) => (x?.poll ? x.poll.q : x?.loc ? t("loc.title") : x?.file?.voice ? t("voice.message") : x?.file ? (x.file.mime?.startsWith("image/") ? t("chat.photo") : x.file.mime?.startsWith("video/") ? t("chat.video") : x.file.name) : (x?.text || "").slice(0, 90));
+const snippetIcon = (x) => (x?.poll ? "chart-bar" : x?.loc ? "map-pin" : x?.file?.voice ? "mic" : x?.file ? (x.file.mime?.startsWith("image/") ? "camera" : x.file.mime?.startsWith("video/") ? "camera" : "paperclip") : null);
+// State that lives across re-renders (the DOM is rebuilt on every change).
+// System lines from proto.js carry a key: shown in the current language (old ones only have text).
+const sysText = (m) => (m.key ? t(m.key, m.params) : m.text);
+// Errors from store.js / media.js carry a key; others are shown as they are.
+const errText = (e) => (e?.key ? t(e.key, e.params) : String(e?.message || e));
+const ui = { seen: new Set(), shown: new Set(), celebrated: new Set(), status: new Map(), emoji: false, reply: new Map(), sheet: null, atBottom: true, unread: 0 };
+
+// --- invite in the URL fragment ---------------------------------------------------------------
+function takeInviteFromUrl() {
+  const m = location.hash.match(/[#&]i=([A-Za-z0-9_-]+)/);
+  if (m) {
+    try { sessionStorage.setItem(INVITE_KEY, m[1]); } catch {}
+    history.replaceState(null, "", location.pathname + location.search); // drop the secret from the address bar
+  }
+  let raw = null;
+  try { raw = sessionStorage.getItem(INVITE_KEY); } catch {}
+  if (!raw) return null;
+  try { return decodeInvite(raw); } catch (e) { notices.push(errText(e)); return null; }
+}
+const forgetUrlInvite = () => { try { sessionStorage.removeItem(INVITE_KEY); } catch {} };
+
+// Linked-device offer (QR shown by a new device), same handling as invitations.
+function takeLinkFromUrl() {
+  const m = location.hash.match(/[#&]l=([A-Za-z0-9_-]+)/);
+  if (m) {
+    try { sessionStorage.setItem(LINK_KEY, m[1]); } catch {}
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  let raw = null;
+  try { raw = sessionStorage.getItem(LINK_KEY); } catch {}
+  if (!raw) return null;
+  try { return decodeLinkOffer(raw); } catch (e) { notices.push(errText(e)); forgetUrlLink(); return null; }
+}
+const forgetUrlLink = () => { try { sessionStorage.removeItem(LINK_KEY); } catch {} };
+const defaultDeviceLabel = () => (/iPad|Tablet/.test(navigator.userAgent) ? t("link.deviceTablet") : /Android|iPhone|Mobile/.test(navigator.userAgent) ? t("link.devicePhone") : t("link.deviceComputer"));
+
+function inviteLink(rec) {
+  // The code hash lets the invitee's browser refuse a different (possibly tampered) version.
+  const base = location.origin + location.pathname;
+  return `${base}#i=${encodeInvite(rec.invite)}${window.OC_CODE_HASH ? `&c=${window.OC_CODE_HASH.slice(0, 24)}` : ""}`;
+}
+
+const GSM_CHAR = /[@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&'()*+,\-./0-9:;<=>?¡A-ZÄÖÑÜ§¿a-zäöñüà]/;
+// One character outside the GSM-7 alphabet (ë, ç, an emoji…) turns the whole SMS into Unicode: 70
+// characters per part instead of 160. Accents are folded, emoji and symbols dropped. Letters of other
+// scripts (Chinese, Greek, Cyrillic…) are kept: without them the text would be gone (Unicode SMS then).
+const gsmSafe = (text) => [...text].map((ch) => (GSM_CHAR.test(ch) ? ch : ch.normalize("NFD").replace(/[̀-ͯ]/g, ""))).filter((ch) => GSM_CHAR.test(ch) || /\p{L}/u.test(ch)).join("");
+function smsSegments(text) {
+  const gsm = /^[@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&'()*+,\-./0-9:;<=>?¡A-ZÄÖÑÜ§¿a-zäöñüà]*$/;
+  if (gsm.test(text)) return text.length <= 160 ? 1 : Math.ceil(text.length / 153);
+  return text.length <= 70 ? 1 : Math.ceil(text.length / 67);
+}
+
+// What goes in the SMS / email around the link. The message itself is never in clear there:
+// it is encrypted and read by opening the link.
+function inviteTexts(rec) {
+  const me = client.me.name;
+  const link = inviteLink(rec);
+  const group = rec.groupConvId ? client.convs.find((c) => c.id === rec.groupConvId)?.name : null;
+  const hi = rec.contact?.name ? t("email.helloName", { name: rec.contact.name }) : t("email.hello");
+  const mail = (body, sign = "") => `${hi}\n\n${body}\n\n${link}\n\n${t("email.footer")}\n${sign}`;
+  // Plain quotes in the SMS texts: « » are outside the GSM-7 alphabet and would turn a 2-part SMS into 5.
+  const kind = group ? "group" : rec.outbox?.some((m) => m.status === "link") ? "message" : "chat";
+  const p = { me, group };
+  return {
+    sms: `${gsmSafe(t(`sms.${kind}`, p))} ${link}`,
+    subject: t(`email.${kind}Subject`, p),
+    mail: mail(t(`email.${kind}Body`, p), kind === "chat" ? me : ""),
+  };
+}
+
+// --- views: first contact ---------------------------------------------------------------
+function renderOnboarding() {
+  const input = h("input", { id: "name", autocomplete: "given-name", placeholder: t("welcome.namePlaceholder"), maxlength: 40, required: true });
+  const picks = avatarPicker(ui.avatarPick, (a) => { ui.avatarPick = a; });
+  const form = h("form", { class: "card", onsubmit: async (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) return;
+    await client.setName(name, ui.avatarPick);
+    client.store.persist();
+    go({ name: "home" });
+  } },
+    h("label", { for: "name" }, t("welcome.nameLabel")),
+    input,
+    h("p", { class: "label" }, t("welcome.avatarLabel")),
+    picks,
+    h("button", { class: "primary big", type: "submit" }, t("welcome.start")),
+    h("p", { class: "hint" }, t("welcome.nameHint")),
+  );
+  const other = h("section", { class: "card soft" },
+    h("p", {}, t("welcome.otherDevice")),
+    h("button", { onclick: () => go({ name: "linknew" }) }, t("welcome.recover")));
+  return [
+    h("header", { class: "hero welcome" },
+      appLogo(),
+      h("h1", { class: "t-display" }, t("welcome.title")),
+      h("p", { class: "lede" }, t("welcome.lede")),
+      h("ul", { class: "perks" },
+        h("li", {}, icon("lock"), t("common.e2e")),
+        h("li", {}, icon("user-x"), t("welcome.perkNoAccount")),
+        h("li", {}, icon("package-x"), t("welcome.perkNoInstall")))),
+    form,
+    other,
+  ];
+}
+
+// Emoji avatars: updated in place (a re-render would lose what is being typed next to it).
+function avatarPicker(current, onPick, { none = false } = {}) {
+  const box = h("div", { class: "avatar-picks", role: "radiogroup", "aria-label": t("common.avatar") });
+  const choices = none ? [null, ...AVATARS] : AVATARS;
+  for (const a of choices) {
+    const b = h("button", { type: "button", class: `pick${a === current ? " on" : ""}`, role: "radio", "aria-checked": a === current ? "true" : "false", "aria-label": a || t("common.initial"), onclick: () => {
+      box.querySelectorAll(".pick").forEach((x) => { x.classList.remove("on"); x.setAttribute("aria-checked", "false"); });
+      b.classList.add("on");
+      b.setAttribute("aria-checked", "true");
+      onPick(a);
+    } }, a || "Aa");
+    box.append(b);
+  }
+  return box;
+}
+
+// --- attachments ----------------------------------------------------------------------------
+const blobUrls = new Map(); // file hash -> object URL of the decrypted file
+const blobLoads = new Map(); // file hash -> pending load
+const fmtSize = (n) => (n > 1048576
+  ? t("common.sizeMB", { n: new Intl.NumberFormat(formatLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n / 1048576) })
+  : t("common.sizeKB", { n: Math.max(1, Math.round(n / 1024)) }));
+function fileUrl(f) {
+  if (!blobLoads.has(f.x)) blobLoads.set(f.x, client.loadFile(f).then((bytes) => {
+    const url = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+    blobUrls.set(f.x, url);
+    return url;
+  }).catch((e) => { blobLoads.delete(f.x); throw e; }));
+  return blobLoads.get(f.x);
+}
+
+const INLINE_IMAGES = ["image/jpeg", "image/png", "image/webp", "image/gif"]; // never SVG (scripts)
+const INLINE_VIDEO = ["video/mp4", "video/webm", "video/quicktime"];
+
+function attachment(m) {
+  const f = m.file;
+  const note = h("span", { class: "att-note" },
+    m.status === "uploading" ? t("chat.uploading") : m.status === "failed" && m.error ? m.error : "");
+  const ready = f.x && m.status !== "uploading";
+  if (INLINE_IMAGES.includes(f.mime)) {
+    const img = h("img", { class: "att-img", alt: f.name, src: blobUrls.get(f.x) || f.thumb || "", width: f.w, height: f.h });
+    const link = h("a", { class: "att-link", target: "_blank", rel: "noopener", href: blobUrls.get(f.x) || null, "aria-label": t("chat.openPhoto") }, img);
+    if (ready && !blobUrls.has(f.x) && f.size <= 8 * 1048576) {
+      note.textContent = t("chat.downloading");
+      fileUrl(f).then((u) => { img.src = u; link.href = u; note.textContent = ""; }, (e) => { note.textContent = errText(e); });
+    }
+    return [link, note];
+  }
+  if (f.mime?.startsWith("audio/")) {
+    // Voice messages and audio files: small, fetched right away, played inline.
+    const audio = h("audio", { preload: "metadata", src: blobUrls.get(f.x) || null });
+    if (ready && !blobUrls.has(f.x) && f.size <= 8 * 1048576) {
+      note.textContent = t("chat.downloading");
+      fileUrl(f).then((u) => { audio.src = u; note.textContent = ""; }, (e) => { note.textContent = errText(e); });
+    }
+    return [voicePlayer(f, audio), note];
+  }
+  const isVideo = INLINE_VIDEO.includes(f.mime);
+  const open = h("button", { type: "button", class: "button", disabled: !ready, onclick: async (e) => {
+    e.target.disabled = true;
+    note.textContent = t("chat.downloadingDecrypting");
+    try {
+      const u = await fileUrl(f);
+      note.textContent = "";
+      if (isVideo) e.target.replaceWith(h("video", { class: "att-img", controls: true, src: u, playsinline: true }));
+      else e.target.replaceWith(h("a", { class: "button", href: u, download: f.name }, t("chat.saveFile")));
+    } catch (err) { note.textContent = errText(err); e.target.disabled = false; }
+  } }, isVideo ? t("chat.playVideo") : t("common.open"));
+  return [h("span", { class: "att-file" }, h("span", { class: "att-name" }, f.name), h("span", { class: "hint" }, fmtSize(f.size))),
+    ready && blobUrls.has(f.x) && isVideo ? h("video", { class: "att-img", controls: true, src: blobUrls.get(f.x), playsinline: true }) : open, note];
+}
+
+// Voice: play button, 32 bars computed from the decoded sound (cached per file), duration.
+const waveforms = new Map(); // file hash -> 32 levels 0..1
+async function waveform(f, url) {
+  if (waveforms.has(f.x)) return waveforms.get(f.x);
+  const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const buf = await (await fetch(url)).arrayBuffer();
+  const audio = await new Ctx(1, 1, 44100).decodeAudioData(buf);
+  const data = audio.getChannelData(0), step = Math.max(1, Math.floor(data.length / 32));
+  const levels = Array.from({ length: 32 }, (_, i) => {
+    let sum = 0;
+    for (let j = i * step; j < Math.min(data.length, (i + 1) * step); j++) sum += data[j] * data[j];
+    return Math.sqrt(sum / step);
+  });
+  const max = Math.max(...levels, 0.0001);
+  const out = levels.map((v) => Math.max(0.12, v / max));
+  waveforms.set(f.x, out);
+  return out;
+}
+function voicePlayer(f, audio) {
+  const bars = h("span", { class: "wave", "aria-hidden": "true" }, Array.from({ length: 32 }, () => h("span", { class: "wbar" })));
+  const time = h("span", { class: "t-meta voice-time" }, f.dur ? fmtDur(f.dur) : "");
+  const btn = h("button", { type: "button", class: "play", "aria-label": t("voice.play") }, icon("play"));
+  const draw = (levels) => [...bars.children].forEach((b, i) => b.style.setProperty("--h", `${Math.round((levels?.[i] ?? 0.3) * 100)}%`));
+  draw(waveforms.get(f.x));
+  const load = () => { if (audio.src && !waveforms.has(f.x)) waveform(f, audio.src).then(draw).catch(() => {}); };
+  audio.addEventListener("loadedmetadata", load);
+  if (audio.src) queueMicrotask(load);
+  audio.addEventListener("timeupdate", () => {
+    const p = audio.duration ? audio.currentTime / audio.duration : 0;
+    [...bars.children].forEach((b, i) => b.classList.toggle("played", i / 32 < p));
+    time.textContent = fmtDur(audio.currentTime || 0);
+  });
+  const set = (playing) => { btn.replaceChildren(icon(playing ? "pause" : "play")); btn.setAttribute("aria-label", t(playing ? "voice.pause" : "voice.play")); };
+  audio.addEventListener("play", () => set(true));
+  audio.addEventListener("pause", () => set(false));
+  audio.addEventListener("ended", () => { set(false); time.textContent = f.dur ? fmtDur(f.dur) : ""; [...bars.children].forEach((b) => b.classList.remove("played")); });
+  btn.addEventListener("click", (e) => { e.stopPropagation(); if (!audio.src) return; audio.paused ? audio.play() : audio.pause(); });
+  return h("span", { class: "att-voice" }, btn, bars, time, audio);
+}
+
+function ticks(m) {
+  if (m.from !== "me") return null;
+  const prev = ui.status.get(m.id);
+  ui.status.set(m.id, m.status);
+  if (m.status === "other-device") return h("span", { class: "ticks dev" }, ` · ${m.device || t("chat.otherDevice")}`);
+  if (m.status === "sending" || m.status === "uploading") return h("span", { class: "ticks sealing", role: "img", "aria-label": t("chat.sending"), title: t("chat.sending") }, icon("seal-ring"));
+  if (m.status === "failed") return h("span", { class: "ticks fail", role: "img", "aria-label": t("chat.notSent"), title: m.error || t("chat.notSent") }, icon("triangle-alert"));
+  if (m.status === "queued") return h("span", { class: "ticks", role: "img", "aria-label": t("chat.queued"), title: t("chat.queued") }, icon("clock"));
+  if (m.status === "undelivered") return h("span", { class: "ticks fail", role: "img", "aria-label": t("strict.notDelivered"), title: t("strict.notDelivered") }, icon("triangle-alert"));
+  const read = m.delivery === "r", got = read || m.delivery === "d";
+  const stamp = (prev === "sending" || prev === "uploading") && !reducedMotion();
+  const label = read ? t("chat.read") : got ? t("chat.delivered") : t("chat.sent");
+  return h("span", { class: `ticks${read ? " read" : ""}${stamp ? " stamp" : ""}`, role: "img", "aria-label": label, title: label }, icon(got ? "check-check" : "check"));
+}
+
+function bubble(m, o = {}) {
+  if (m.kind === "system") {
+    // The icon replaces the emoji some older system lines start with.
+    if (m.bot) return h("li", { class: "system bot-note" }, icon("bot"), h("span", {}, sysText(m).replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, "")));
+    if (m.moment) {
+      const fresh = !ui.celebrated.has(m.id) && Date.now() - (m.at || m.ts) < 120000;
+      if (fresh) {
+        ui.celebrated.add(m.id);
+        setTimeout(() => { confetti(); buzz([20, 60, 30]); }, 120);
+      }
+      return h("li", { class: `moment${fresh ? " new" : ""}` }, seal("moment-seal"), h("span", {}, sysText(m)));
+    }
+    return h("li", { class: "system" }, sysText(m));
+  }
+  if (m.kind === "group-invite") return renderGroupInviteMsg(m);
+  const conv = o.conv;
+  const animate = conv && ui.shown.has(conv.id) && !ui.seen.has(m.id) && !reducedMotion();
+  const target = m.re && conv ? client.findByRef(conv, m.re) : null;
+  const quote = m.re ? h("button", { type: "button", class: "quote", onclick: () => target && scrollToMsg(target.id) },
+    h("span", { class: "quote-who" }, target ? (target.from === "me" ? t("chat.you") : target.sender) : ""),
+    h("span", { class: "quote-text" }, target ? snippet(target) : t("chat.quoteMissing"))) : null;
+  const left = m.eph?.seen ? Math.max(0, m.eph.seen + m.eph.ttl * 1000 - Date.now()) : null;
+  const eph = m.eph ? h("span", { class: "eph", title: t("strict.ephemeral") }, icon("timer"), left != null ? fmtLeft(left) : null) : null;
+  const meta = h("span", { class: "meta" }, eph, m.edited ? `${t("chat.edited")} · ` : null, fmtTime(m.ts), ticks(m));
+  const btns = m.buttons?.length ? h("div", { class: "card-btns" }, m.buttons.map(([label, data]) => h("button", {
+    type: "button", class: `card-btn${m.pressed === data ? " on" : ""}`, disabled: m.from === "me" || !conv,
+    onclick: (e) => { e.stopPropagation(); e.currentTarget.classList.add("on"); buzz(8); client.press(conv.id, m.id, data); },
+  }, label))) : null;
+  const content = m.poll && conv ? [pollView(conv, m)] : m.loc ? [locView(conv, m)]
+    : m.file ? [attachment(m), m.text ? h("span", { class: "caption" }, m.text) : null] : [h("span", { class: "text" }, m.text)];
+  const box = h("div", { class: `bubble${m.file ? " media" : ""}` }, quote, ...content, btns, meta);
+  const reactable = conv && client.refOf(conv, m);
+  if (reactable) {
+    let timer = null;
+    const cancel = () => { clearTimeout(timer); timer = null; };
+    box.addEventListener("dblclick", (e) => { e.preventDefault(); box.classList.remove("pop"); void box.offsetWidth; box.classList.add("pop"); client.react(conv.id, m.id, "❤️"); });
+    box.addEventListener("contextmenu", (e) => { e.preventDefault(); openSheet(conv, m); });
+    box.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") timer = setTimeout(() => openSheet(conv, m), 450); });
+    for (const ev of ["pointerup", "pointercancel", "pointerleave"]) box.addEventListener(ev, cancel);
+  }
+  const reactions = m.reactions && conv ? h("div", { class: "reactions" }, Object.entries(m.reactions).map(([e, who]) =>
+    h("button", { type: "button", class: `reaction${who.includes(conv.myPerson) ? " mine" : ""}`, "aria-label": `${e} ${who.length}`, onclick: () => client.react(conv.id, m.id, e) },
+      e, who.length > 1 ? h("span", { class: "n" }, who.length) : null))) : null;
+  const failed = m.from === "me" && m.status === "undelivered" && conv
+    ? h("button", { type: "button", class: "failed-note link t-label", onclick: () => client.resend(conv.id, m.id) }, icon("rotate-ccw"), t("strict.undelivered", { name: convTitle(conv) }))
+    : m.from === "me" && m.status === "failed" ? h("span", { class: "failed-note t-label" }, icon("triangle-alert"), t("chat.notSentRetry")) : null;
+  return h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}`, "data-id": m.id },
+    o.group && m.from === "peer" && o.first ? h("span", { class: `sender t${colorIdx(m.sender)}` }, m.sender, conv && Object.values(conv.memberByIndex || {}).some((x) => x.bot && m.uid?.startsWith(`${x.key}:`)) ? botTag() : null) : null,
+    box, reactions, failed);
+}
+
+function scrollToMsg(id) {
+  const el = document.querySelector(`li[data-id="${CSS.escape(id)}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "center" });
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 1200);
+}
+
+// --- polls, location, send later, voice ------------------------------------------------------------
+// Time left before an ephemeral message disappears: "4 min", "35 s".
+const fmtLeft = (ms) => (ms >= 60000 ? t("strict.leftMin", { n: Math.ceil(ms / 60000) }) : t("strict.leftSec", { n: Math.ceil(ms / 1000) }));
+const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const canRecord = typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
+
+// A poll: tap an option to vote (again to remove; several if allowed). Results are live.
+function pollView(conv, m) {
+  const p = m.poll;
+  const mine = p.votes?.[conv.myPerson] || [];
+  const counts = p.opts.map((_, i) => Object.values(p.votes || {}).filter((v) => v.includes(i)).length);
+  const voters = Object.keys(p.votes || {}).length;
+  const total = Math.max(1, voters);
+  // Results show once you have voted, or when the poll is closed (no herding before choosing).
+  const reveal = p.closed || mine.length > 0;
+  const author = m.from === "me" ? t("chat.you") : m.sender;
+  const best = Math.max(...counts);
+  const winners = p.opts.filter((_, i) => counts[i] === best && best > 0);
+  return h("div", { class: "poll" },
+    h("p", { class: "poll-head t-label" }, icon("chart-bar"), t("poll.from", { name: author }), " · ", p.multi ? t("poll.multiShort") : t("poll.singleShort")),
+    h("p", { class: "poll-q t-title-m" }, p.q),
+    h("div", { class: "poll-opts", role: p.multi ? "group" : "radiogroup", "aria-label": p.q }, p.opts.map((o, i) => {
+      const bar = h("span", { class: "poll-bar", "aria-hidden": "true" });
+      bar.style.setProperty("--w", reveal ? `${Math.round((counts[i] / total) * 100)}%` : "0%");
+      const on = mine.includes(i);
+      return h("button", { type: "button", class: `poll-opt${on ? " on" : ""}`, disabled: p.closed, role: p.multi ? "checkbox" : "radio", "aria-checked": on ? "true" : "false",
+        onclick: (e) => {
+          e.stopPropagation();
+          const next = p.multi ? (on ? mine.filter((x) => x !== i) : [...mine, i]) : (on ? [] : [i]);
+          buzz(8);
+          client.vote(conv.id, m.id, next);
+        } }, bar, h("span", { class: `poll-mark${p.multi ? " multi" : ""}`, "aria-hidden": "true" }, on ? icon("check") : null), h("span", { class: "poll-label" }, o), reveal ? h("span", { class: "poll-count" }, counts[i]) : null);
+    })),
+    h("p", { class: "poll-foot t-label" }, p.closed
+      ? (winners.length === 1 ? t("poll.closedWon", { option: winners[0] }) : t("poll.closed"))
+      : [t("poll.voters", { n: voters }), " · ", t("poll.visible")],
+      m.from === "me" && !m.uid && !p.closed ? h("button", { type: "button", class: "link", onclick: (e) => { e.stopPropagation(); client.closePoll(conv.id, m.id); } }, t("poll.close")) : null));
+}
+
+// A shared position: no map tiles are loaded (they would tell a map server where you are); the
+// "Open in Maps" button does that only when tapped.
+function locView(conv, m) {
+  const L = m.loc;
+  const live = L.until && L.until > Date.now();
+  const url = /Android/.test(navigator.userAgent) ? `geo:${L.lat},${L.lon}?q=${L.lat},${L.lon}`
+    : isIOS ? `https://maps.apple.com/?ll=${L.lat},${L.lon}&q=${encodeURIComponent(t("loc.title"))}`
+    : `https://www.openstreetmap.org/?mlat=${L.lat}&mlon=${L.lon}#map=16/${L.lat}/${L.lon}`;
+  const left = live ? Math.max(1, Math.round((L.until - Date.now()) / 60000)) : 0;
+  return h("div", { class: "loc" },
+    h("div", { class: `loc-map${live ? " live" : ""}`, "aria-hidden": "true" }, mapArt(L.lat, L.lon), h("span", { class: "loc-pin" }, icon("map-pin"))),
+    h("div", { class: "loc-body" },
+      h("p", { class: "loc-title t-title-s" }, live ? [h("span", { class: "live-dot" }), t("loc.liveLeft", { n: left })] : t("loc.title")),
+      h("p", { class: "t-label muted" }, `${L.lat.toFixed(5)}, ${L.lon.toFixed(5)}${L.acc ? ` · ±${L.acc} m` : ""}${L.updated ? ` · ${t("loc.updated", { time: fmtTime(L.updated) })}` : ""}`),
+      h("div", { class: "loc-actions" },
+        h("a", { class: "link", href: url, target: "_blank", rel: "noopener noreferrer" }, t("loc.open")),
+        conv && m.from === "me" && !m.uid && live ? h("button", { type: "button", class: "link danger", onclick: (e) => { e.stopPropagation(); stopLive(conv.id, m.id); } }, t("loc.stop")) : null)));
+}
+
+// A stylised map drawn here (soft blocks, no tiles): the same place always gets the same drawing.
+function mapArt(lat, lon) {
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("viewBox", "0 0 280 140");
+  svg.setAttribute("preserveAspectRatio", "xMidYMid slice");
+  svg.setAttribute("class", "map-art");
+  let seed = Math.abs(Math.round(lat * 1e4) * 31 + Math.round(lon * 1e4)) || 1;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 14; i++) {
+    const r = document.createElementNS(SVGNS, "rect");
+    const w = 30 + rnd() * 70, hh = 18 + rnd() * 40;
+    r.setAttribute("x", (rnd() * 280 - 20).toFixed(0)); r.setAttribute("y", (rnd() * 140 - 10).toFixed(0));
+    r.setAttribute("width", w.toFixed(0)); r.setAttribute("height", hh.toFixed(0)); r.setAttribute("rx", "8");
+    r.setAttribute("class", i % 3 ? "blk" : "blk2");
+    svg.append(r);
+  }
+  return svg;
+}
+
+function getPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error(t("loc.denied")));
+    navigator.geolocation.getCurrentPosition((p) => resolve(p.coords), () => reject(new Error(t("loc.denied"))), { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+  });
+}
+// Live location: this app sends an update every 20 s at most while it is open, until the end time.
+const liveWatches = new Map(); // message id -> { watch, last }
+function startLive(convId, msgId, until) {
+  if (liveWatches.has(msgId) || !navigator.geolocation || until <= Date.now()) return;
+  const st = { last: Date.now(), watch: null };
+  st.watch = navigator.geolocation.watchPosition((p) => {
+    if (Date.now() > until) return stopLive(convId, msgId, true);
+    if (Date.now() - st.last < 20000) return;
+    st.last = Date.now();
+    client.updateLocation(convId, msgId, { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy });
+  }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 });
+  liveWatches.set(msgId, st);
+  setTimeout(() => stopLive(convId, msgId, true), until - Date.now() + 1000);
+}
+function stopLive(convId, msgId, expired = false) {
+  const st = liveWatches.get(msgId);
+  if (st) navigator.geolocation.clearWatch(st.watch);
+  liveWatches.delete(msgId);
+  if (!expired) client.updateLocation(convId, msgId, { stop: true });
+}
+function resumeLive() {
+  for (const c of client.convs) for (const m of c.messages) if (m.loc && m.from === "me" && !m.uid && m.loc.until > Date.now()) startLive(c.id, m.id, m.loc.until);
+}
+
+// Messages written to be sent later, shown at the end of the chat until they go.
+function scheduledItems(conv) {
+  return (conv.scheduled || []).map((s) => h("li", { class: "msg me last scheduled" },
+    h("div", { class: "bubble" }, h("span", { class: "text" }, s.text),
+      h("span", { class: "meta" }, icon("calendar-clock"), t("later.scheduledFor", { when: fmtFuture(s.at) })),
+      h("div", { class: "card-btns" },
+        h("button", { type: "button", class: "card-btn", onclick: () => client.sendScheduledNow(conv.id, s.id) }, t("later.sendNow")),
+        h("button", { type: "button", class: "card-btn", onclick: () => client.cancelScheduled(conv.id, s.id) }, t("later.cancel"))))));
+}
+
+// Voice messages: tap the microphone, talk, then send or cancel.
+async function startRecording(conv) {
+  if (!conv || ui.rec) return;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { notices.push(t("voice.denied")); return render(); }
+  const type = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find((x) => MediaRecorder.isTypeSupported?.(x)) || "";
+  const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.start(250);
+  ui.rec = { convId: conv.id, rec, stream, chunks, start: Date.now(), timer: setInterval(() => {
+    const el = document.getElementById("rectime");
+    if (el) el.textContent = fmtDur((Date.now() - ui.rec.start) / 1000);
+    if (Date.now() - ui.rec.start > 5 * 60000) stopRecording(true); // 5 minutes at most
+  }, 250) };
+  buzz(15);
+  render();
+}
+async function stopRecording(send) {
+  const r = ui.rec;
+  if (!r) return;
+  ui.rec = null;
+  clearInterval(r.timer);
+  const done = new Promise((res) => { r.rec.onstop = res; });
+  r.rec.stop();
+  await done;
+  r.stream.getTracks().forEach((tr) => tr.stop());
+  render();
+  if (!send || !r.chunks.length) return;
+  const blob = new Blob(r.chunks, { type: r.rec.mimeType || "audio/webm" });
+  const mime = blob.type.startsWith("audio/mp4") ? "audio/mp4" : "audio/webm";
+  const dur = Math.round((Date.now() - r.start) / 1000);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  await client.sendFile(r.convId, { bytes, name: `voice-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${mime === "audio/mp4" ? "m4a" : "webm"}`, mime, dur, voice: true }, "");
+}
+function recordingBar() {
+  return h("div", { class: "recording", role: "status" },
+    h("span", { class: "rec-dot", "aria-hidden": "true" }),
+    h("span", { class: "rec-label" }, t("voice.recording")),
+    h("span", { id: "rectime", class: "rec-time" }, fmtDur((Date.now() - (ui.rec?.start || Date.now())) / 1000)),
+    h("button", { type: "button", class: "icon-btn", "aria-label": t("voice.cancel"), onclick: () => stopRecording(false) }, icon("x")),
+    h("button", { type: "button", class: "send has-text", "aria-label": t("voice.send"), onclick: () => stopRecording(true) }, icon("send-horizontal")));
+}
+
+// Bottom panels: the "+" menu, a new poll, sharing a position, sending later.
+function renderPanel() {
+  const p = ui.panel;
+  if (!p) { ui.panelShown = false; return null; }
+  const conv = client.convs.find((c) => c.id === p.convId);
+  if (!conv) { ui.panel = null; return null; }
+  const close = () => { ui.panel = null; ui.panelShown = false; render(); };
+  const open = (kind, extra = {}) => { ui.panel = { kind, convId: conv.id, ...extra }; render(); };
+  const still = ui.panelShown; // already on screen: switching content must not replay the slide-in
+  ui.panelShown = true;
+  let body;
+  if (p.kind === "attach") {
+    const pick = (accept) => { const el = document.getElementById("filepick"); ui.panel = null; if (el) { el.accept = accept; el.click(); } render(); };
+    const tile = (ic, label, onclick) => h("button", { type: "button", class: "tile", onclick }, h("span", { class: "tile-icon" }, icon(ic)), h("span", { class: "t-label" }, label));
+    body = [
+      h("p", { class: "panel-title t-title-m" }, t("chat.attach")),
+      client.tor ? h("p", { class: "hint" }, icon("shield", "inline"), t("tor.filesOff")) : null,
+      h("div", { class: "tiles" },
+        client.tor ? null : tile("image", t("attach.media"), () => pick("image/*,video/*")),
+        client.tor ? null : tile("file", t("attach.document"), () => pick("")),
+        tile("chart-bar", t("attach.poll"), () => open("poll", { n: 2 })),
+        tile("map-pin", t("attach.location"), () => open("location")),
+        tile("calendar-clock", t("attach.later"), () => open("later", { text: document.getElementById("msg")?.value.trim() || "" }))),
+    ];
+  } else if (p.kind === "poll") {
+    const q = h("input", { id: "pq", maxlength: 300, placeholder: t("poll.questionPlaceholder"), "aria-label": t("poll.question") });
+    const opts = Array.from({ length: p.n }, (_, i) => h("input", { id: `po${i}`, maxlength: 80, placeholder: t("poll.option", { n: i + 1 }) }));
+    const multi = h("input", { type: "checkbox", id: "pmulti", class: "switch" });
+    const err = h("p", { class: "warn", hidden: true }, t("poll.needTwo"));
+    body = [
+      h("p", { class: "panel-title t-title-m" }, t("poll.new")),
+      q, ...opts,
+      p.n < 10 ? h("button", { type: "button", class: "link", onclick: () => open("poll", { n: p.n + 1 }) }, t("poll.addOption")) : null,
+      h("div", { class: "pref" }, h("label", { for: "pmulti", class: "pref-label" }, h("span", {}, t("poll.allowMulti"))), multi),
+      h("p", { class: "hint" }, t("poll.notAnonymous")),
+      err,
+      h("button", { type: "button", class: "primary big", onclick: async (e) => {
+        const values = opts.map((o) => o.value.trim()).filter(Boolean);
+        if (!q.value.trim() || values.length < 2) { err.hidden = false; return; }
+        e.target.disabled = true;
+        ui.panel = null;
+        ui.atBottom = true;
+        await client.sendPoll(conv.id, { q: q.value.trim(), opts: values, multi: multi.checked });
+      } }, t("poll.create")),
+    ];
+  } else if (p.kind === "location") {
+    const status = h("p", { class: "hint" }, t("loc.privacy"));
+    const share = async (e, minutes) => {
+      e.target.disabled = true;
+      status.textContent = t("loc.locating");
+      try {
+        const c = await getPosition();
+        const until = minutes ? Date.now() + minutes * 60000 : undefined;
+        ui.panel = null;
+        ui.atBottom = true;
+        const id = await client.sendLocation(conv.id, { lat: c.latitude, lon: c.longitude, acc: c.accuracy, until });
+        if (until && id) startLive(conv.id, id, until);
+      } catch (x) { status.textContent = errText(x); e.target.disabled = false; }
+    };
+    body = [
+      h("p", { class: "panel-title t-title-m" }, t("loc.share")),
+      h("button", { type: "button", class: "panel-item", onclick: (e) => share(e, 0) }, icon("map-pin"), t("loc.current")),
+      h("button", { type: "button", class: "panel-item", onclick: (e) => share(e, 15) }, icon("navigation"), t("loc.live15")),
+      h("button", { type: "button", class: "panel-item", onclick: (e) => share(e, 60) }, icon("navigation"), t("loc.live60")),
+      status,
+    ];
+  } else if (p.kind === "mode") {
+    body = [strictCard(conv)];
+  } else if (p.kind === "later") {
+    const pad = (n) => String(n).padStart(2, "0");
+    const local = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const at = (h0, addDays = 0) => { const d = new Date(); d.setDate(d.getDate() + addDays); d.setHours(h0, 0, 0, 0); return d; };
+    const inOneHour = new Date(Date.now() + 3600000);
+    const tonight = at(20); const tomorrow = at(9, 1);
+    const when = h("input", { type: "datetime-local", id: "laterwhen", value: local(inOneHour), min: local(new Date()) });
+    const text = h("textarea", { id: "latertext", rows: 2, placeholder: t("chat.placeholder") });
+    text.value = p.text || "";
+    const err = h("p", { class: "warn", hidden: true });
+    const chip = (label, d) => h("button", { type: "button", class: "cmd-chip", onclick: () => { when.value = local(d); } }, label);
+    body = [
+      h("p", { class: "panel-title t-title-m" }, t("later.title")),
+      text,
+      h("div", { class: "cmd-chips static" }, chip(t("later.in1h"), inOneHour), tonight > new Date() ? chip(t("later.tonight"), tonight) : null, chip(t("later.tomorrow"), tomorrow)),
+      h("label", { for: "laterwhen" }, t("later.when")), when,
+      h("p", { class: "hint" }, t("later.hint")),
+      err,
+      h("button", { type: "button", class: "primary big", onclick: async () => {
+        const ts = new Date(when.value).getTime();
+        if (!text.value.trim()) { err.textContent = t("later.needText"); err.hidden = false; return; }
+        if (!(ts > Date.now())) { err.textContent = t("later.mustBeFuture"); err.hidden = false; return; }
+        const msg = document.getElementById("msg");
+        if (msg && msg.value.trim() === text.value.trim()) msg.value = "";
+        ui.panel = null;
+        await client.scheduleMessage(conv.id, text.value.trim(), ts);
+        render();
+      } }, t("later.schedule")),
+    ];
+  }
+  return h("div", { class: `sheet-backdrop${still ? " still" : ""}`, "data-hue": hueOf(conv), onclick: (e) => { if (e.target === e.currentTarget) close(); } },
+    h("div", { class: "sheet panel", role: "dialog", "aria-label": t("chat.attach") }, ...body,
+      h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel"))));
+}
+
+// Long press, right click: react, reply, copy.
+function openSheet(conv, m) {
+  ui.sheet = { convId: conv.id, msgId: m.id };
+  buzz(10);
+  render();
+}
+function renderSheet() {
+  if (!ui.sheet) return null;
+  const conv = client.convs.find((c) => c.id === ui.sheet.convId);
+  const m = conv?.messages.find((x) => x.id === ui.sheet.msgId);
+  if (!m) { ui.sheet = null; return null; }
+  const close = () => { ui.sheet = null; render(); };
+  return h("div", { class: "sheet-backdrop", "data-hue": hueOf(conv), onclick: (e) => { if (e.target === e.currentTarget) close(); } },
+    h("div", { class: "sheet", role: "dialog", "aria-label": t("chat.messageActions") },
+      h("p", { class: "sheet-preview" }, snippet(m) || t("chat.placeholder")),
+      h("div", { class: "sheet-reactions" }, REACTIONS.map((e) => h("button", { type: "button", class: `react-btn${m.reactions?.[e]?.includes(conv.myPerson) ? " on" : ""}`, "aria-label": t("chat.react", { emoji: e }),
+        onclick: () => { client.react(conv.id, m.id, e); close(); } }, e))),
+      h("button", { type: "button", onclick: () => { ui.reply.set(conv.id, m.id); close(); setTimeout(() => document.getElementById("msg")?.focus(), 50); } }, icon("reply"), t("chat.reply")),
+      m.text ? h("button", { type: "button", onclick: async () => { try { await navigator.clipboard.writeText(m.text); } catch {} close(); } }, icon("copy"), t("chat.copyText")) : null,
+      h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel"))));
+}
+
+function messageList(items, opts = {}) {
+  const out = [];
+  let prevDay = null;
+  const groupable = (x) => x && !x.nodeType && x.kind !== "system" && x.kind !== "group-invite";
+  const together = (a, b) => groupable(a) && groupable(b) && a.from === b.from && a.sender === b.sender && Math.abs(b.ts - a.ts) < 5 * 60000 && sameDay(a.ts, b.ts);
+  items.forEach((m, i) => {
+    if (m.nodeType) { out.push(m); return; }
+    if (m.ts && (!prevDay || !sameDay(prevDay, m.ts))) { out.push(h("li", { class: "day" }, h("span", {}, dayLabel(m.ts)))); prevDay = m.ts; }
+    const prev = items[i - 1], next = items[i + 1];
+    out.push(bubble(m, { ...opts, first: !together(prev, m) || !sameDay(prev.ts, m.ts), last: !together(m, next) }));
+  });
+  const conv = opts.conv;
+  if (conv) { for (const m of items) if (m.id) ui.seen.add(m.id); ui.shown.add(conv.id); }
+  const list = h("ol", { class: "messages", role: "log", "aria-live": "polite", "aria-label": t("chat.messages") }, ...out);
+  const stick = ui.atBottom;
+  queueMicrotask(() => { if (stick) list.scrollTop = list.scrollHeight; });
+  return list;
+}
+
+function composer(onText, placeholder = t("chat.placeholder"), onFile = null, conv = null) {
+  const sendBtn = h("button", { class: "send", type: "submit", "aria-label": t("chat.send"), onclick: (e) => {
+    if (sendBtn.type === "button") { e.preventDefault(); startRecording(conv); }
+  } }, icon("send-horizontal"));
+  const input = h("textarea", { id: "msg", rows: 1, placeholder, "aria-label": placeholder, oninput: () => grow(), onkeydown: (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+  } });
+  const grow = () => {
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
+    input.style.overflowY = input.scrollHeight > 150 ? "auto" : "hidden";
+  };
+  const replyId = conv && ui.reply.get(conv.id);
+  const target = replyId ? conv.messages.find((x) => x.id === replyId) : null;
+  const replyBar = target ? h("div", { class: "reply-bar" },
+    h("span", { class: "quote" }, h("span", { class: "quote-who" }, target.from === "me" ? t("chat.replyingToSelf") : t("chat.replyingTo", { name: target.sender })), h("span", { class: "quote-text" }, snippet(target))),
+    h("button", { type: "button", class: "icon-btn", "aria-label": t("chat.cancelReply"), onclick: () => { ui.reply.delete(conv.id); render(); } }, icon("x"))) : null;
+  const panel = ui.emoji ? h("div", { class: "emoji-panel" }, EMOJIS.map((e) => h("button", { type: "button", class: "emoji", "aria-label": e, onclick: () => {
+    const a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a;
+    input.value = input.value.slice(0, a) + e + input.value.slice(b);
+    input.focus();
+    input.setSelectionRange(a + e.length, a + e.length);
+    grow();
+  } }, e))) : null;
+  const form = h("form", { class: "composer", onsubmit: async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    grow();
+    const re = target ? client.refOf(conv, target) : undefined;
+    if (conv) ui.reply.delete(conv.id);
+    ui.atBottom = true;
+    ui.emoji = false;
+    await onText(text, re || undefined);
+    document.getElementById("msg")?.focus();
+  } },
+    h("div", { class: "field" },
+      h("button", { type: "button", class: `icon-btn emoji-toggle${ui.emoji ? " on" : ""}`, "aria-label": t("chat.emojis"), "aria-pressed": ui.emoji ? "true" : "false", onclick: () => { ui.emoji = !ui.emoji; render(); } }, icon("smile")),
+      input,
+      onFile ? attachButton(input, onFile, conv) : null),
+    sendBtn);
+  // Empty field: the round button records a voice message; with text: it sends.
+  function sendBtn_update() {
+    const voice = conv && onFile && canRecord && !client.tor && !input.value.trim();
+    sendBtn.type = voice ? "button" : "submit";
+    sendBtn.classList.toggle("has-text", !voice);
+    sendBtn.replaceChildren(icon(voice ? "mic" : "send-horizontal"));
+    sendBtn.setAttribute("aria-label", voice ? t("voice.record") : t("chat.send"));
+  }
+  input.addEventListener("input", sendBtn_update);
+  queueMicrotask(() => { grow(); sendBtn_update(); });
+  if (conv && ui.rec?.convId === conv.id) return h("div", { class: "composer-wrap" }, recordingBar(conv));
+  return h("div", { class: `composer-wrap${conv?.strict?.active ? " strict" : ""}` }, replyBar, panel, form);
+}
+
+// The text being typed, if any, becomes the caption of the photo or file.
+function attachButton(input, onFile, conv = null) {
+  const picker = h("input", { type: "file", id: "filepick", hidden: true, onchange: async () => {
+    const file = picker.files[0];
+    picker.value = "";
+    if (!file) return;
+    try {
+      const prepared = await prepareFile(file);
+      if (prepared.bytes.length > MAX_FILE_BYTES) throw new Error(t("chat.fileTooBig", { size: fmtSize(prepared.bytes.length), max: fmtSize(MAX_FILE_BYTES) }));
+      const caption = input.value.trim();
+      input.value = "";
+      await onFile(prepared, caption);
+    } catch (e) { notices.push(errText(e)); render(); }
+  } });
+  return h("span", { class: "attach-wrap" }, picker,
+    h("button", { type: "button", class: "icon-btn attach", "aria-label": t("chat.attachLabel"), title: t("chat.attach"),
+      onclick: () => { if (!conv) { picker.accept = ""; return picker.click(); } ui.panel = { kind: "attach", convId: conv.id }; render(); } }, icon("plus")));
+}
+
+// Someone opened a link: read the first message, answer it, join. Also the "waiting" screen.
+function renderJoin() {
+  const inv = view.invite || null;
+  const join = inv ? client.joins.find((j) => b64u.enc(j.secret) === inv.s) : client.joins.find((j) => j.id === view.joinId);
+  if (!inv && !join) return go({ name: "home" });
+  if (join?.status === "joined") {
+    forgetUrlInvite();
+    view = { name: "chat", id: join.convId };
+    return renderChat();
+  }
+  const mismatch = inv && !join ? client.networkMismatch(inv) : null;
+  if (mismatch) return [
+    h("header", { class: "hero" }, appLogo(), h("p", { class: "eyebrow" }, icon("shield"), t("tor.title")),
+      h("h1", { class: "t-title-l" }, t(mismatch === "needsTor" ? "tor.landingNeedsTor" : "tor.landingNeedsClearnet", { name: inv.n }))),
+    h("section", { class: "card" }, h("p", {}, t(mismatch === "needsTor" ? "tor.landingNeedsTorHow" : "tor.landingNeedsClearnetHow")),
+      // One tap: Tor mode on, then the same invitation again (it is kept for this tab across the reload).
+      mismatch === "needsTor" ? h("button", { class: "primary big", onclick: async () => { await client.setPrefs({ tor: true }); location.reload(); } }, t("tor.turnOnContinue")) : null,
+      h("button", { class: "text", onclick: () => { forgetUrlInvite(); go({ name: "home" }); } }, t("common.backToChats"))),
+  ];
+  let peek = inv && peeks.get(inv.s);
+  if (inv && !peek && !join) {
+    peek = { entry: null, started: Date.now() };
+    peeks.set(inv.s, peek);
+    client.peekInvite(inv).then((entry) => { peek.entry = entry; render(); });
+    setTimeout(() => view.name === "join" && render(), 9000);
+  }
+  const hello = join?.hello || peek?.entry?.hello || null;
+  const inviter = inv?.n || join.inviterName;
+  const group = hello?.g?.name;
+  const isBot = !!(inv?.bot || join?.bot);
+  const title = isBot ? inviter : group ? t("join.titleGroup", { name: inviter, group }) : hello?.m ? t("join.titleMessage", { name: inviter }) : t("join.titleChat", { name: inviter });
+  const items = [];
+  if (hello?.m) items.push({ ...hello.m, from: "peer", sender: inviter, via: "link" });
+  else if (isBot && !join) items.push(botIntro(inviter, hello?.b, inv?.f));
+  else if (!hello && !join) items.push(h("li", { class: "system pulse" },
+    peek && Date.now() - peek.started > 8000 ? t("join.notArrived") : t("join.decrypting")));
+  items.push(...(join?.outbox || []));
+
+  const body = [];
+  if (!join) {
+    const fields = [];
+    if (!client.me) fields.push(
+      h("label", { for: "name" }, group ? t("join.nameLabelGroup") : t("join.nameLabel", { name: inviter })),
+      h("input", { id: "name", autocomplete: "given-name", maxlength: 40, required: true }));
+    if (!group && !isBot) fields.push(
+      h("label", { for: "reply" }, t("join.replyLabel")),
+      h("textarea", { id: "reply", rows: 2, placeholder: t("join.replyPlaceholder") }));
+    body.push(h("form", { class: "card", onsubmit: async (e) => {
+      e.preventDefault();
+      e.submitter && (e.submitter.disabled = true);
+      if (!client.me) {
+        const name = document.getElementById("name").value.trim();
+        if (!name) return;
+        await client.setName(name);
+        client.store.persist();
+      }
+      const reply = document.getElementById("reply")?.value.trim();
+      await client.acceptInvite(inv, { reply: reply || undefined });
+      render();
+    } },
+      ...fields,
+      h("button", { class: "primary", type: "submit" }, isBot ? t("join.startBot") : group ? t("join.joinGroup") : t("join.reply")),
+      h("p", { class: "hint" }, t("join.hint")),
+      h("button", { type: "button", class: "link", onclick: () => { forgetUrlInvite(); go({ name: "home" }); } }, t("common.later"))));
+  } else if (join.status === "refused") {
+    body.push(h("p", { class: "notice" }, t("join.refused", { name: inviter })));
+  } else if (join.status === "rejected") {
+    body.push(h("p", { class: "notice" }, t("join.rejected", { name: inviter })));
+  } else {
+    body.push(
+      h("p", { class: "hint pulse" }, t("join.waiting", { name: inviter })),
+      composer((text) => client.queueMessage({ joinId: join.id }, text), t("join.writeWhileWaiting")));
+  }
+  return [
+    h("header", { class: inv && !join ? "hero" : "bar" },
+      inv && !join ? appLogo() : back(),
+      inv && !join ? h("p", { class: "eyebrow" }, icon(isBot ? "bot" : "lock"), isBot ? t("join.eyebrowBot") : group ? t("join.eyebrowGroup") : t("join.eyebrowMessage")) : null,
+      h("h1", { class: inv && !join ? "t-display" : "" }, title, isBot ? h("span", { class: "bot-tag big" }, t("common.bot")) : null)),
+    messageList(items, { peerLabel: inviter }),
+    ...body,
+  ];
+}
+
+// --- bots ---------------------------------------------------------------------------------------
+const botTag = (b, fpr) => {
+  const ok = b && fpr && isDomain(b.op) && botChecks[fpr]?.ok && botChecks[fpr].domain === b.op.toLowerCase();
+  return [h("span", { class: "bot-tag" }, t("common.bot")), ok ? h("span", { class: "verified-tag", title: t("bot.verifiedExplain", { domain: b.op }) }, icon("shield-check"), b.op) : null];
+};
+// Operator checks done on this device: fingerprint -> { domain, ok, reason, at }.
+let botChecks = {};
+async function checkOperator(b, fpr) {
+  const res = await verifyBotOperator(b.op, fpr);
+  botChecks = { ...botChecks, [fpr]: { domain: String(b.op).toLowerCase(), ok: res.ok, reason: res.reason, at: Date.now() } };
+  try { await client.store.set("botChecks", botChecks); } catch {}
+  return res;
+}
+// Who runs this bot: a domain that can be checked, or a free text that cannot.
+function operatorBlock(b, fpr, name) {
+  if (!b?.op) return h("p", { class: "hint" }, t("bot.noOperator"));
+  if (!isDomain(b.op)) return h("p", { class: "hint" }, t("bot.operatorDeclared", { op: b.op }));
+  if (client.tor) return h("div", { class: "operator" }, h("p", {}, t("bot.operator", { op: b.op })), h("p", { class: "hint" }, t("tor.botCheckOff")));
+  const chk = botChecks[fpr];
+  const status = h("p", { class: chk?.ok ? "ok-text" : chk ? "warn" : "hint" },
+    chk?.ok ? t("bot.verified", { domain: b.op }) : chk ? t(`bot.check.${chk.reason || "notListed"}`, { domain: b.op }) : t("bot.checkPrivacy", { domain: b.op }));
+  return h("div", { class: "operator" },
+    h("p", {}, t("bot.operator", { op: b.op })),
+    status,
+    chk?.ok ? null : h("button", { type: "button", onclick: async (e) => {
+      e.stopPropagation();
+      e.target.disabled = true;
+      e.target.textContent = t("bot.checking");
+      await checkOperator(b, fpr);
+      render();
+    } }, t("bot.check")),
+    looksOfficial(name) && !chk?.ok ? h("p", { class: "warn" }, t("bot.looksOfficial")) : null);
+}
+// Shown before starting a conversation with a bot: what it says it does, who runs it, its commands.
+function botIntro(name, b, fpr) {
+  return h("li", { class: "bot-intro" },
+    b?.d ? h("p", {}, b.d) : h("p", { class: "hint pulse" }, t("bot.loading")),
+    h("p", { class: "bot-warn" }, icon("triangle-alert"), h("span", {}, t("bot.warn", { name }))),
+    b ? operatorBlock(b, fpr, name) : null,
+    b?.cmds?.length ? h("div", { class: "cmd-chips static" }, b.cmds.map((c) => h("span", { class: "cmd-chip", title: c.d }, `/${c.c}`))) : null);
+}
+// Commands of the bots in a conversation, as chips above the composer (a tap writes "/command ").
+function commandChips(conv) {
+  const cmds = (conv.people || []).filter((p) => p.bot && !p.me).flatMap((p) => p.bot.cmds.map((c) => ({ ...c, bot: p.name })));
+  if (!cmds.length) return null;
+  return h("div", { class: "cmd-chips", role: "toolbar", "aria-label": t("bot.commands") }, cmds.map((c) => h("button", { type: "button", class: "cmd-chip", title: c.d || c.bot, onclick: () => {
+    const input = document.getElementById("msg");
+    if (!input) return;
+    input.value = `/${c.c} `;
+    input.focus();
+    input.dispatchEvent(new Event("input"));
+  } }, `/${c.c}`)));
+}
+
+// --- views: home ---------------------------------------------------------------------------
+function renderHome() {
+  const lastOf = (c) => c.messages.filter((m) => m.kind !== "system").at(-1);
+  const items = client.convs.slice().sort((a, b) => (b.messages.at(-1)?.ts || b.created) - (a.messages.at(-1)?.ts || a.created));
+  const pending = client.invites.filter((i) => i.status === "pending" && i.kind !== "group");
+  const waiting = client.joins.filter((j) => j.status === "waiting");
+  const preview = (c) => {
+    const m = lastOf(c);
+    if (!m) { const last = c.messages.at(-1); return [(last && sysText(last)) || t("home.convOpened")]; }
+    const who = c.kind === "group" && m.from === "peer" ? t("home.senderPrefix", { name: m.sender }) : "";
+    const tick = m.from === "me" && m.status !== "other-device" ? h("span", { class: `ticks${m.delivery === "r" ? " read" : ""}` }, icon(m.delivery ? "check-check" : "check")) : null;
+    if (m.kind === "group-invite") return [tick, t("home.groupInvitePreview", { group: m.g })];
+    const ic = snippetIcon(m);
+    return [tick, who, ic ? icon(ic, "inline") : null, m.file || m.poll || m.loc ? snippet(m) : m.text];
+  };
+  const empty = items.length === 0 && pending.length === 0 && waiting.length === 0;
+  return [
+    h("header", { class: "bar home-bar" },
+      h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, client.me.avatar, { small: true })),
+      h("h1", { class: "t-title-l" }, t("home.title")),
+      client.tor ? h("span", { class: "tor-badge t-label", title: t("tor.badgeTitle") }, icon("shield"), "Tor") : null,
+      h("button", { class: "icon-btn", "aria-label": t("home.newGroup"), title: t("home.newGroup"), onclick: () => go({ name: "newgroup" }) }, icon("users"))),
+    !empty && notifSuggestion(),
+    empty
+      ? h("section", { class: "empty-state" },
+          appLogo("empty-illu"),
+          h("p", { class: "empty-title" }, t("home.emptyTitle")),
+          h("p", { class: "hint" }, t("home.emptyHint")),
+          h("button", { class: "primary big", onclick: () => go({ name: "compose" }) }, t("home.writeSomeone")))
+      : null,
+    h("ul", { class: "list" },
+      items.map((c) => {
+        const peer = c.kind === "group" ? null : c.people?.find((p) => !p.me);
+        const last = lastOf(c);
+        return h("li", {}, h("button", { class: `row${c.unread ? " unread" : ""}${view.id === c.id ? " active" : ""}`, "aria-current": view.id === c.id ? "true" : null, onclick: () => go({ name: "chat", id: c.id }) },
+          avatar(convTitle(c), peer?.avatar, { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
+          h("span", { class: "row-main" },
+            h("span", { class: "row-top" }, h("span", { class: "row-title" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null), h("span", { class: "row-time" }, fmtWhen(last?.ts || c.created))),
+            h("span", { class: "row-bottom" }, h("span", { class: "row-sub" }, ...preview(c)), c.unread ? h("span", { class: "count" }, c.unread) : null))));
+      }),
+      pending.map((i) => h("li", {}, h("button", { class: "row muted", onclick: () => go({ name: "pending", id: i.id }) },
+        avatar(i.label, null, { pending: true }),
+        h("span", { class: "row-main" },
+          h("span", { class: "row-top" }, h("span", { class: "row-title" }, i.label || t("default.invitation")), h("span", { class: "row-time" }, fmtWhen(i.created))),
+          h("span", { class: "row-sub" }, icon("clock", "inline"), t("home.notOpened")))))),
+      waiting.map((j) => h("li", {}, h("button", { class: "row muted", onclick: () => go({ name: "join", joinId: j.id }) },
+        avatar(j.inviterName, j.hello?.a),
+        h("span", { class: "row-main" },
+          h("span", { class: "row-top" }, h("span", { class: "row-title" }, j.hello?.g ? j.hello.g.name : j.inviterName), h("span", { class: "row-time" }, fmtWhen(j.created))),
+          h("span", { class: "row-sub" }, icon("clock", "inline"), t("home.waitingFor", { name: j.inviterName })))))),
+    ),
+    empty ? null : h("button", { class: "fab", "aria-label": t("home.writeLabel"), onclick: () => go({ name: "compose" }) }, icon("pencil"), t("home.write")),
+  ];
+}
+
+// --- views: write to someone (or invite into a group) -----------------------------------------
+function renderCompose() {
+  const group = view.groupId ? client.convs.find((c) => c.id === view.groupId) : null;
+  const picked = view.picked || (view.picked = []); // several people at once, group mode only
+  const name = h("input", { id: "rname", autocomplete: "off", maxlength: 40, placeholder: t("compose.namePlaceholder") });
+  const tel = h("input", { id: "rtel", type: "tel", autocomplete: "off", placeholder: t("compose.phonePlaceholder") });
+  const email = h("input", { id: "remail", type: "email", autocomplete: "off", placeholder: t("compose.emailPlaceholder") });
+  const text = h("textarea", { id: "ctext", rows: 4, placeholder: group ? t("compose.notePlaceholder") : t("compose.messagePlaceholder"), required: !group });
+  const pickedList = h("ul", { class: "chips" });
+  const drawPicked = () => pickedList.replaceChildren(...picked.map((p, i) => h("li", { class: "chip" }, p.name || p.tel || p.email,
+    h("button", { type: "button", class: "link", "aria-label": t("compose.removePerson", { name: p.name || p.tel || p.email }), onclick: () => { picked.splice(i, 1); drawPicked(); } }, "×"))));
+  drawPicked();
+  const pick = async () => {
+    try {
+      const res = await navigator.contacts.select(["name", "tel", "email"], { multiple: !!group });
+      const people = res.map((c) => ({ name: c.name?.[0] || "", tel: c.tel?.[0] || "", email: c.email?.[0] || "" }));
+      if (group && people.length > 1) { picked.push(...people); drawPicked(); return; }
+      const p = people[0];
+      if (!p) return;
+      name.value = p.name; tel.value = p.tel; email.value = p.email;
+    } catch (e) { console.warn(e); }
+  };
+  const directs = client.convs.filter((c) => c.kind === "direct");
+  const form = h("form", { class: "card", onsubmit: async (e) => {
+    e.preventDefault();
+    const typed = { name: name.value.trim(), tel: tel.value.replace(/[^\d+]/g, ""), email: email.value.trim() };
+    const people = [...picked, ...(typed.name || typed.tel || typed.email ? [typed] : [])];
+    if (!people.length) { name.focus(); return; }
+    if (!group && !text.value.trim()) { text.focus(); return; }
+    e.submitter && (e.submitter.disabled = true);
+    const ids = [];
+    for (const p of people) {
+      const r = await client.createInvite({ label: p.name || p.tel || p.email, contact: p, text: text.value.trim() || undefined, groupConvId: group?.id });
+      if (r) ids.push(r.id);
+    }
+    go({ name: "send", ids, after: group ? { name: "chat", id: group.id } : { name: "pending", id: ids[0] } });
+  } },
+    canPick ? h("button", { type: "button", class: "primary", onclick: pick }, t("compose.pickContact")) : null,
+    pickedList,
+    h("label", { for: "rname" }, canPick ? (group ? t("compose.orPerson") : t("compose.orType")) : group ? t("compose.whoInvite") : t("compose.toWhom")), name,
+    h("label", { for: "rtel" }, t("compose.phone")), tel,
+    h("label", { for: "remail" }, t("compose.email")), email,
+    h("label", { for: "ctext" }, t("compose.message")), text,
+    h("button", { class: "primary", type: "submit" }, group ? t("compose.prepareInvites") : t("compose.send")),
+    h("p", { class: "hint" }, group
+      ? t("compose.hintGroup")
+      : t("compose.hint")),
+    !canPick ? h("p", { class: "hint" }, t("compose.noPicker")) : null,
+  );
+  return [
+    h("header", { class: "bar" }, back(group ? { name: "group", id: group.id } : undefined),
+      h("h1", {}, group ? t("compose.titleGroup", { group: group.name }) : t("compose.title"))),
+    !group && directs.length ? h("section", { class: "card" },
+      h("p", { class: "hint" }, t("compose.existing")),
+      h("div", { class: "actions" }, directs.map((c) => h("button", { type: "button", onclick: () => go({ name: "chat", id: c.id }) }, convTitle(c))))) : null,
+    form,
+  ];
+}
+
+// Last step: hand the link to the phone's SMS / mail app (a web page cannot send them itself).
+function renderSend() {
+  const recs = view.ids.map((id) => client.invites.find((i) => i.id === id)).filter(Boolean);
+  const cards = recs.map((rec) => {
+    const txt = inviteTexts(rec);
+    const tel = rec.contact?.tel || "";
+    const mail = rec.contact?.email || "";
+    // sms: body parameters are honoured unevenly (iOS wants "&body=", RFC 5724 / Android "?body=",
+    // and some Android SMS apps ignore the body entirely). So the text is also copied to the clipboard
+    // whenever a button is used, and the system share sheet is offered where it exists.
+    const smsHref = `sms:${tel}${isIOS ? "&" : "?"}body=${encodeURIComponent(txt.sms)}`;
+    const mailHref = `mailto:${encodeURIComponent(mail)}?subject=${encodeURIComponent(txt.subject)}&body=${encodeURIComponent(txt.mail)}`;
+    const copied = h("p", { class: "hint", hidden: true }, t("send.copiedHint"));
+    const copy = async () => { try { await navigator.clipboard.writeText(txt.sms); copied.hidden = false; } catch {} };
+    const done = h("span", { class: "ok-text", hidden: true }, " ✓");
+    const mark = () => { done.hidden = false; };
+    return h("section", { class: "card" },
+      h("p", { class: "row-title" }, rec.label, done),
+      h("div", { class: "actions" },
+        tel ? h("a", { class: "button primary", href: smsHref, onclick: () => { copy(); mark(); } }, t("send.sms", { tel })) : null,
+        mail ? h("a", { class: `button${tel ? "" : " primary"}`, href: mailHref, onclick: mark }, t("send.email", { email: mail })) : null,
+        canShare ? h("button", { type: "button", class: tel || mail ? "button" : "button primary", onclick: async () => {
+          try { await navigator.share({ text: txt.sms }); mark(); } catch (e) { if (e.name !== "AbortError") await copy(); }
+        } }, t("send.share")) : null,
+        h("button", { type: "button", class: "button", onclick: async (ev) => { await copy(); ev.target.textContent = t("send.copied"); } }, t("send.copy"))),
+      copied,
+      h("details", {}, h("summary", {}, t("send.showText", { chars: t("send.chars", { n: txt.sms.length }), parts: t("send.smsParts", { n: smsSegments(txt.sms) }) })), h("p", { class: "invite-text" }, txt.sms)),
+      h("details", {}, h("summary", {}, t("send.showQr")), qrNode(inviteLink(rec))));
+  });
+  return [
+    h("header", { class: "bar" }, h("h1", {}, t("send.title"))),
+    h("p", { class: "hint" }, recs.length > 1
+      ? t("send.hintMany")
+      : t("send.hintOne")),
+    ...cards,
+    h("button", { type: "button", class: "primary", onclick: () => go(view.after || { name: "home" }) }, t("common.done")),
+  ];
+}
+
+// A message written to someone who has not opened the link yet.
+function renderPending() {
+  const rec = client.invites.find((i) => i.id === view.id);
+  if (!rec) return go({ name: "home" });
+  if (rec.convId) { view = { name: "chat", id: rec.convId }; return renderChat(); }
+  return [
+    h("header", { class: "bar chat-bar" }, back(),
+      h("span", { class: "title-button static" }, avatar(rec.label, null, { small: true }),
+        h("span", { class: "tb-text" }, h("span", { class: "title" }, rec.label), h("span", { class: "hint" }, t("home.notOpened"))))),
+    messageList([
+      h("li", { class: "system" }, `${t("pending.notOpened", { name: rec.label })} `,
+        h("button", { class: "link", onclick: () => go({ name: "send", ids: [rec.id], after: { name: "pending", id: rec.id } }) }, t("pending.resend"))),
+      ...(rec.outbox || []),
+    ], { peerLabel: rec.label }),
+    composer((text) => client.queueMessage({ inviteId: rec.id }, text)),
+  ];
+}
+
+// --- views: groups -------------------------------------------------------------------------------
+function renderNewGroup() {
+  const directs = client.convs.filter((c) => c.kind === "direct");
+  const name = h("input", { id: "gname", maxlength: 40, required: true, placeholder: t("group.namePlaceholder") });
+  const boxes = directs.map((c) => ({ c, box: h("input", { type: "checkbox", id: `m-${c.id}` }) }));
+  const form = h("form", { class: "card", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!name.value.trim()) return;
+    e.submitter && (e.submitter.disabled = true);
+    const conv = await client.createGroupConv(name.value.trim());
+    const chosen = boxes.filter((b) => b.box.checked).map((b) => b.c.id);
+    if (chosen.length) await client.inviteContactsToGroup(conv.id, chosen);
+    go(e.submitter?.dataset.next === "invite" ? { name: "compose", groupId: conv.id } : { name: "chat", id: conv.id });
+  } },
+    h("label", { for: "gname" }, t("group.nameLabel")), name,
+    directs.length ? h("fieldset", { class: "people" },
+      h("legend", {}, t("group.addContacts")),
+      boxes.map(({ c, box }) => h("label", { class: "check", for: box.id }, box, convTitle(c)))) : null,
+    h("div", { class: "actions" },
+      h("button", { class: "primary", type: "submit" }, t("group.create")),
+      h("button", { type: "submit", "data-next": "invite" }, t("group.createAndInvite"))),
+    h("p", { class: "hint" }, t("group.newHint")),
+  );
+  return [h("header", { class: "bar" }, back(), h("h1", {}, t("home.newGroup"))), form];
+}
+
+function renderGroup() {
+  const c = client.convs.find((c) => c.id === view.id);
+  if (!c) return go({ name: "home" });
+  const people = c.people || c.members.map((name, i) => ({ name, devices: [], me: i === c.myIndex, creator: i === 0 }));
+  const creator = (people.find((p) => p.creator) || people[0]).name;
+  const mine = c.role === "creator";
+  const pendingInv = client.invites.filter((i) => i.groupConvId === c.id && i.status === "pending");
+  const isBotConv = (d) => d.people?.some((p) => p.bot && !p.me);
+  const directs = client.convs.filter((d) => d.kind === "direct" && !isBotConv(d) && !pendingInv.some((i) => i.label === convTitle(d)) && !c.members.includes(d.peerName));
+  const botConvs = client.convs.filter((d) => d.kind === "direct" && !d.removed && isBotConv(d));
+  const boxes = directs.map((d) => ({ d, box: h("input", { type: "checkbox", id: `a-${d.id}` }) }));
+  return [
+    h("header", { class: "bar" }, back({ name: "chat", id: c.id })),
+    h("div", { class: "details-head" }, avatar(c.name, null, { group: true, huge: true }), h("h1", { class: "t-title-l" }, c.name), h("p", { class: "t-body-s muted" }, t("group.members", { n: c.members.length }))),
+    h("section", { class: "card" },
+      h("p", { class: "section-title" }, t("group.membersTitle")),
+      h("ul", { class: "people-list" }, people.map((p) => h("li", {}, avatar(p.name, p.avatar, { small: true }),
+        h("span", { class: "row-main" }, h("span", { class: "row-title" }, p.name, p.me ? ` ${t("group.you")}` : "", p.bot ? botTag(p.bot, p.fpr) : null),
+          h("span", { class: "hint" }, [p.creator ? t("group.creator") : null, p.devices.length ? t("group.devices", { n: p.devices.length + 1 }) : null].filter(Boolean).join(" · ")),
+          p.bot || (c.myIndex === 0 && !p.me) ? h("span", { class: "row-actions" },
+            p.bot ? h("button", { type: "button", class: "link", onclick: () => go({ name: "botinfo", id: c.id, person: p.person }) }, t("bot.info")) : null,
+            c.myIndex === 0 && !p.me ? h("button", { type: "button", class: "link danger", onclick: async (e) => {
+              if (!confirm(t("group.removeConfirm", { name: p.name }))) return;
+              e.target.disabled = true;
+              await client.removeMember(c.id, p.person);
+              render();
+            } }, t("group.remove")) : null) : null)))),
+      pendingInv.length ? [h("p", { class: "hint" }, t("group.pendingTitle")),
+        h("ul", { class: "plain" }, pendingInv.map((i) => h("li", {}, i.label, " ",
+          i.contact ? h("button", { class: "link", onclick: () => go({ name: "send", ids: [i.id], after: { name: "group", id: c.id } }) }, t("group.resend")) : h("span", { class: "hint" }, t("group.invitedInChat")))))] : null,
+      h("button", { class: "link", onclick: () => go({ name: "verify", id: c.id }) }, c.verified ? t("verify.verified") : t("verify.check"))),
+    mine ? h("form", { class: "card", onsubmit: async (e) => {
+      e.preventDefault();
+      const chosen = boxes.filter((b) => b.box.checked).map((b) => b.d.id);
+      if (!chosen.length) return;
+      e.submitter && (e.submitter.disabled = true);
+      await client.inviteContactsToGroup(c.id, chosen);
+      render();
+    } },
+      h("p", { class: "row-title" }, t("group.addPeople")),
+      boxes.length ? [h("fieldset", { class: "people" }, boxes.map(({ d, box }) => h("label", { class: "check", for: box.id }, box, convTitle(d)))),
+        h("button", { type: "submit" }, t("group.inviteContacts"))] : null,
+      h("button", { type: "button", class: "primary", onclick: () => go({ name: "compose", groupId: c.id }) }, t("group.inviteBySms")))
+      : null,
+    colourCard(c),
+    c.removed || c.left ? null : h("section", { class: "card" },
+      c.myIndex === 0
+        ? h("p", { class: "hint" }, t("group.creatorCannotLeave"))
+        : h("button", { class: "danger-btn", onclick: async () => {
+            if (!confirm(t("group.leaveConfirm", { group: c.name }))) return;
+            await client.leaveGroup(c.id);
+            go({ name: "chat", id: c.id });
+          } }, t("group.leave"))),
+    mine ? h("section", { class: "card" },
+      h("p", { class: "section-title" }, t("group.addBot")),
+      botConvs.length ? h("ul", { class: "people-list" }, botConvs.map((d) => {
+        const b = d.people.find((p) => p.bot && !p.me);
+        const already = c.people?.some((p) => p.bot && p.name === b.name) || pendingInv.some((i) => i.label === convTitle(d));
+        return h("li", {}, avatar(b.name, b.avatar, { small: true }),
+          h("span", { class: "row-main" }, h("span", { class: "row-title" }, b.name, botTag(b.bot, b.fpr)), h("span", { class: "hint" }, b.bot.d)),
+          already ? h("span", { class: "hint" }, t("group.botAdded")) : h("button", { type: "button", onclick: async (e) => { e.target.disabled = true; await client.inviteContactsToGroup(c.id, [d.id]); render(); } }, t("group.add")));
+      })) : null,
+      h("p", { class: "hint" }, botConvs.length
+        ? t("group.botHint")
+        : t("group.botHintNone")))
+      : h("p", { class: "hint" }, people.find((p) => p.creator)?.me
+        ? t("group.creatorOtherDevice")
+        : t("group.onlyCreator", { name: creator })),
+  ];
+}
+
+function renderGroupInviteMsg(m) {
+  if (m.from === "me") return h("li", { class: "system" }, t("group.inviteSentMsg", { group: m.g }));
+  const join = client.joins.find((j) => b64u.enc(j.secret) === m.inv.s);
+  const state = !join ? null : join.status === "joined" ? t("group.inviteJoined") : join.status === "waiting" ? t("group.inviteWaiting", { name: m.sender }) : t("group.inviteRefused");
+  return h("li", { class: "invite-card" },
+    h("p", {}, t("group.inviteCard", { name: m.sender, group: m.g })),
+    state ? h("p", { class: "hint" }, state, join?.status === "joined" ? [" ", h("button", { class: "link", onclick: () => go({ name: "chat", id: join.convId }) }, t("common.open"))] : null)
+      : h("button", { class: "primary", onclick: async (e) => { e.target.disabled = true; await client.acceptInvite(m.inv); render(); } }, t("join.joinGroup")));
+}
+
+// --- views: conversation ------------------------------------------------------------------------
+function qrNode(text) {
+  const box = h("div", { class: "qr", role: "img", "aria-label": t("common.qrLabel") });
+  const draw = () => {
+    const qr = window.qrcode(0, "M");
+    qr.addData(text);
+    qr.make();
+    const n = qr.getModuleCount(), q = 4, size = n + 2 * q, NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+    svg.setAttribute("shape-rendering", "crispEdges");
+    const bg = document.createElementNS(NS, "rect");
+    bg.setAttribute("width", size); bg.setAttribute("height", size); bg.setAttribute("class", "qr-bg");
+    let d = "";
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + q} ${r + q}h1v1h-1z`;
+    const p = document.createElementNS(NS, "path");
+    p.setAttribute("d", d); p.setAttribute("class", "qr-fg");
+    svg.append(bg, p);
+    box.append(svg);
+  };
+  if (window.qrcode) draw();
+  else document.head.append(h("script", { src: "vendor/qrcode-generator-1.4.4.js", onload: draw }));
+  return box;
+}
+
+function renderChat() {
+  const c = client.convs.find((c) => c.id === view.id);
+  if (!c) return go({ name: "home" });
+  if (document.visibilityState === "visible") client.markRead(c.id);
+  const group = c.kind === "group";
+  const peer = group ? null : c.people?.find((p) => !p.me);
+  const n = c.members.length;
+  const bots = (c.people || []).filter((p) => p.bot && !p.me).length;
+  // The encryption banner is gone: a lock and "encrypted" in the subtitle say it, "Verify" until verified.
+  const sub = group ? [icon("lock", "inline"), `${t("group.members", { n })}${bots ? t("chat.botsAmong", { n: bots }) : ""} · ${t("common.encrypted")}`]
+    : peer?.bot ? [icon("lock", "inline"), `${t("common.bot")} · ${t("common.encrypted")}`]
+    : c.verified ? [icon("shield-check", "inline"), t("verify.verified")]
+    : [icon("lock", "inline"), t("common.encrypted"), " · ", h("span", { class: "sub-link" }, t("chat.verify"))];
+  return [
+    h("header", { class: "bar chat-bar" },
+      back(),
+      h("button", { class: "title-button", onclick: () => go(group ? { name: "group", id: c.id } : peer?.bot ? { name: "botinfo", id: c.id, person: peer.person } : { name: "verify", id: c.id }) },
+        avatar(convTitle(c), peer?.avatar, { group, small: true, verified: c.verified, bot: !!peer?.bot }),
+        h("span", { class: "tb-text" }, h("span", { class: "title t-title-m" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null), h("span", { class: "sub t-label" }, sub))),
+      callButtons(c),
+      modeBadge(c)),
+    strictBanner(c),
+    messageList([...c.messages, ...scheduledItems(c)], { group, conv: c }),
+    c.removed || c.blocked ? null : commandChips(c),
+    c.left && !c.removed
+      ? h("p", { class: "hint removed" }, t("group.youLeft"))
+      : c.blocked
+      ? h("p", { class: "hint removed" }, t("bot.blocked"), " ", h("button", { class: "link", onclick: async () => { await client.setBlocked(c.id, false); render(); } }, t("bot.unblock")))
+      : c.removed
+      ? h("p", { class: "hint removed" }, t("chat.removed"))
+      : composer((text, re) => client.send(c.id, text, { re }), c.strict?.active ? t("strict.placeholder", { n: Math.round(c.strict.ttl / 60) }) : t("chat.placeholder"), (prepared, caption) => client.sendFile(c.id, prepared, caption), c),
+  ];
+}
+
+function renderVerify() {
+  const c = client.convs.find((c) => c.id === view.id);
+  if (!c) return go({ name: "home" });
+  const group = c.kind === "group";
+  const others = (c.people || []).filter((p) => !p.me).map((p) => p.name);
+  const emojis = c.codeEmoji || [];
+  return [
+    h("header", { class: "bar" }, back({ name: "chat", id: c.id }), h("h1", {}, t("verify.title"))),
+    h("p", { class: "pq-line t-label" }, icon(c.pq ? "shield-check" : "shield", "inline"), c.pq ? t("pq.on") : t("pq.off")),
+    h("section", { class: "card verify" },
+      h("p", {}, group
+        ? t("verify.compareGroup", { names: others.join(", ") })
+        : t("verify.compareDirect", { name: c.peerName || others[0] || t("verify.yourContact") })),
+      ui.digits
+        ? h("p", { class: "code t-title-m", role: "img", "aria-label": c.code }, c.code)
+        : h("div", { class: "emoji-code", role: "img", "aria-label": t("verify.codeLabel", { code: emojis.join(" ") }) }, emojis.map((e) => h("span", { class: "ec", "aria-hidden": "true" }, e))),
+      h("button", { type: "button", class: "link", onclick: () => { ui.digits = !ui.digits; render(); } }, ui.digits ? t("verify.showEmojis") : t("verify.showDigits")),
+      c.verified
+        ? h("p", { class: "ok-text" }, icon("shield-check", "inline"), t("verify.confirmed"))
+        : h("div", { class: "actions stack" },
+            h("button", { class: "primary big", onclick: async () => { await client.markVerified(c.id); sealMoment(); buzz(20); go({ name: "chat", id: c.id }); } }, t("verify.same")),
+            h("button", { class: "text", onclick: () => { ui.codeDiffers = c.id; render(); } }, t("verify.different"))),
+      ui.codeDiffers === c.id && !c.verified ? h("p", { class: "notice" },
+        t("verify.mitmWarning")) : null,
+      h("p", { class: "hint" }, group
+        ? t("verify.hintGroup")
+        : t("verify.hintDirect"))),
+    group ? null : strictCard(c),
+    group ? null : colourCard(c),
+  ];
+}
+
+// Strict privacy (1:1, people only): on when both asked, off when both asked.
+function strictCard(c) {
+  if (c.kind !== "direct" || c.people?.some((p) => p.bot && !p.me) || c.removed) return null;
+  const s = c.strict || {};
+  const name = convTitle(c);
+  ui.strictTtl ||= s.ttl || 300;
+  const timer = h("div", { class: "segmented", role: "radiogroup", "aria-label": t("strict.timer") }, EPHEMERAL_TTLS.map((sec) =>
+    h("button", { type: "button", role: "radio", "aria-checked": ui.strictTtl === sec ? "true" : "false", class: ui.strictTtl === sec ? "on" : "", onclick: () => { ui.strictTtl = sec; render(); } },
+      sec === 60 ? t("strict.onceRead") : t("strict.minutes", { n: sec / 60 }))));
+  const set = async (on, ttl) => { await client.setStrict(c.id, on, ttl); render(); };
+  let body;
+  if (s.active && s.me && s.peer) body = [
+    h("p", { class: "ok-text" }, icon("lock-keyhole", "inline"), t("strict.isOn", { n: Math.round(s.ttl / 60) })),
+    h("p", { class: "label" }, t("strict.timer")), timer,
+    ui.strictTtl !== s.ttl ? h("button", { class: "text", onclick: () => set(true, ui.strictTtl) }, t("strict.changeTimer")) : null,
+    h("button", { class: "danger-btn", onclick: () => set(false) }, t("strict.turnOff"))];
+  else if (s.active && !s.me) body = [h("p", {}, t("strict.waitingOff", { name })), h("button", { class: "text", onclick: () => set(true) }, t("strict.keepOn"))];
+  else if (s.active && !s.peer) body = [h("p", {}, t("strict.peerWantsOff", { name })), h("button", { class: "danger-btn", onclick: () => set(false) }, t("strict.turnOff"))];
+  else if (s.me) body = [h("p", {}, t("strict.waitingOn", { name })), h("button", { class: "text", onclick: () => set(false) }, t("common.cancel"))];
+  else body = [
+    h("p", { class: "label" }, t("strict.timer")), timer,
+    h("button", { class: "primary", onclick: () => set(true, s.peer ? null : ui.strictTtl) }, s.peer ? t("strict.accept") : t("strict.turnOn"))];
+  return h("section", { class: "card" },
+    h("p", { class: "section-title" }, icon("lock-keyhole", "inline"), t("strict.title")),
+    h("ul", { class: "plain strict-list" },
+      h("li", {}, t("strict.point1")), h("li", {}, t("strict.point2")), h("li", {}, t("strict.point3"))),
+    ...body,
+    h("p", { class: "hint" }, t("strict.limits")));
+}
+// --- calls (1:1, peer to peer; see call.js) -----------------------------------------------------------
+let calls = null;
+function callButtons(c) {
+  if (c.kind !== "direct" || c.people?.some((p) => p.bot && !p.me) || c.removed || !window.RTCPeerConnection) return null;
+  if (client.tor) return null; // a direct connection would reveal the IP address
+  const busy = !!calls?.call;
+  return [
+    h("button", { type: "button", class: "icon-btn call-btn", disabled: busy, "aria-label": t("call.audio"), title: t("call.audio"), onclick: () => calls.start(c.id, false) }, icon("phone")),
+    h("button", { type: "button", class: "icon-btn call-btn", disabled: busy, "aria-label": t("call.videoCall"), title: t("call.videoCall"), onclick: () => calls.start(c.id, true) }, icon("video")),
+  ];
+}
+// The call screen lives in its own layer, outside the app's re-rendered tree: the video elements stay
+// put (a media element removed from the page stops playing).
+const callLayer = { root: null, remote: null, local: null, audio: null, ui: null, cid: null, timer: null };
+function renderCall() {
+  const c = calls?.call;
+  if (!c) {
+    if (callLayer.root) { callLayer.root.remove(); Object.assign(callLayer, { root: null, cid: null }); clearInterval(callLayer.timer); }
+    return;
+  }
+  if (callLayer.cid !== c.cid) {
+    callLayer.root?.remove();
+    callLayer.cid = c.cid;
+    callLayer.remote = h("video", { class: "call-remote", autoplay: true, playsinline: true });
+    callLayer.local = h("video", { class: "call-local", autoplay: true, playsinline: true, muted: true });
+    callLayer.local.muted = true;
+    callLayer.audio = h("audio", { autoplay: true });
+    callLayer.ui = h("div", { class: "call-ui" });
+    callLayer.root = h("div", { class: "call-screen", role: "dialog", "aria-label": c.video ? t("call.videoCall") : t("call.audio") }, callLayer.remote, callLayer.local, callLayer.audio, callLayer.ui);
+    document.body.append(callLayer.root);
+    clearInterval(callLayer.timer);
+    callLayer.timer = setInterval(() => {
+      const el = document.getElementById("call-status"), cc = calls.call;
+      if (el && cc?.status === "connected") el.textContent = fmtDur((Date.now() - cc.connected) / 1000);
+    }, 1000);
+  }
+  if (c.remote && callLayer.remote.srcObject !== c.remote) { callLayer.remote.srcObject = c.remote; callLayer.audio.srcObject = c.remote; }
+  if (c.local && callLayer.local.srcObject !== c.local) callLayer.local.srcObject = c.local;
+  const showVideo = c.video && !!c.remote?.getVideoTracks().length;
+  callLayer.root.classList.toggle("has-video", showVideo);
+  callLayer.local.hidden = !c.video || !c.local || c.cameraOff;
+  const conv = client.convs.find((x) => x.id === c.convId);
+  const peer = conv?.people?.find((p) => !p.me);
+  const status = c.status === "incoming" ? (c.video ? t("call.incomingVideo") : t("call.incoming"))
+    : c.status === "starting" || c.status === "ringing" ? t("call.calling")
+    : c.status === "connecting" ? t("call.connecting")
+    : fmtDur((Date.now() - (c.connected || Date.now())) / 1000);
+  const round = (cls, ic, label, onclick, on = false) => h("button", { type: "button", class: `call-round ${cls}${on ? " on" : ""}`, "aria-label": label, title: label, onclick }, icon(ic));
+  callLayer.ui.replaceChildren(
+    h("div", { class: "call-top" },
+      showVideo ? null : avatar(c.peerName, peer?.avatar, { huge: true }),
+      h("p", { class: "call-name" }, c.peerName),
+      h("p", { class: "call-status", id: "call-status", "aria-live": "polite" }, status),
+      c.status === "ringing" || c.status === "incoming" ? h("p", { class: "call-note" }, t("call.ipNote", { name: c.peerName })) : null),
+    h("div", { class: "call-controls" }, c.status === "incoming"
+      ? [round("decline", "phone-off", t("call.decline"), () => calls.decline()), round("accept", c.video ? "video" : "phone", t("call.accept"), () => calls.accept())]
+      : [round("", c.muted ? "mic-off" : "mic", c.muted ? t("call.unmute") : t("call.mute"), () => calls.toggleMute(), c.muted),
+         c.video ? round("", c.cameraOff ? "video-off" : "video", c.cameraOff ? t("call.cameraOn") : t("call.cameraOff"), () => calls.toggleCamera(), c.cameraOff) : null,
+         round("decline", "phone-off", t("call.hangup"), () => calls.hangup())]));
+  callLayer.remote.play?.().catch(() => {});
+  callLayer.audio.play?.().catch(() => {});
+  // Incoming while Echo is in the background: a notification (the ring only plays while it is open).
+  if (c.status === "incoming" && document.visibilityState !== "visible" && canNotify && Notification.permission === "granted" && !c.notified) {
+    c.notified = true;
+    navigator.serviceWorker?.getRegistration().then((reg) => reg?.showNotification("Echo", { body: t("call.incomingNotif", { name: c.peerName }), tag: "echo-call", renotify: true, icon: "img/icon-192.png" }));
+  }
+}
+
+// Which mode this conversation is in, always visible in its header: Standard or Strict (with its timer).
+function modeBadge(c) {
+  if (c.kind !== "direct" || c.people?.some((p) => p.bot && !p.me) || c.removed) return null;
+  const s = c.strict || {};
+  const on = s.active;
+  const pending = !on && (s.me || s.peer) || on && (!s.me || !s.peer);
+  const label = on ? t("mode.strict", { n: Math.round(s.ttl / 60) }) : t("mode.standard");
+  return h("button", { type: "button", class: `mode-badge${on ? " strict" : ""}${pending ? " pending" : ""}`,
+    "aria-label": `${t("mode.label")}: ${label}${pending ? ` (${t("mode.pending")})` : ""}`,
+    onclick: () => { ui.panel = { kind: "mode", convId: c.id }; render(); } },
+    icon(on ? "lock-keyhole" : "lock"), h("span", {}, label), pending ? h("span", { class: "mode-dot", "aria-hidden": "true" }) : null);
+}
+function strictBanner(c) {
+  const s = c.strict;
+  if (!s || c.kind !== "direct") return null;
+  const name = convTitle(c);
+  const set = async (on) => { await client.setStrict(c.id, on); render(); };
+  if (!s.active && s.peer && !s.me) return h("div", { class: "notice strict-ask" },
+    h("p", {}, t("strict.askBanner", { name, n: Math.round(s.ttl / 60) })),
+    h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => set(true) }, t("strict.accept")), h("button", { class: "text", onclick: () => go({ name: "verify", id: c.id }) }, t("strict.more"))));
+  if (s.active && !s.peer && s.me) return h("div", { class: "notice strict-ask" },
+    h("p", {}, t("strict.peerWantsOff", { name })),
+    h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => set(false) }, t("strict.turnOff")), h("button", { class: "text", onclick: () => go({ name: "verify", id: c.id }) }, t("strict.more"))));
+  return null;
+}
+
+// Prairie only: the conversation's colour, chosen on this device (stored with the encrypted prefs).
+function colourCard(c) {
+  if (window.echoTheme?.get().theme !== "prairie") return null;
+  const current = hueOf(c);
+  return h("section", { class: "card" },
+    h("p", { class: "section-title" }, t("colour.title")),
+    h("div", { class: "swatches", role: "radiogroup", "aria-label": t("colour.title") }, HUES.map((hue) =>
+      h("button", { type: "button", class: `swatch${hue === current ? " on" : ""}`, "data-hue": hue, role: "radio", "aria-checked": hue === current ? "true" : "false", "aria-label": t(`colour.${hue}`),
+        onclick: async () => { await client.setPrefs({ hues: { ...(client.prefs.hues || {}), [c.id]: hue } }); render(); } }))));
+}
+
+// --- bot info -----------------------------------------------------------------------------------
+function renderBotInfo() {
+  const c = client.convs.find((x) => x.id === view.id);
+  const p = c?.people?.find((x) => x.person === view.person && x.bot);
+  if (!c || !p) return go({ name: "home" });
+  const group = c.kind === "group";
+  return [
+    h("header", { class: "bar" }, back({ name: group ? "group" : "chat", id: c.id }), h("h1", {}, t("bot.info"))),
+    h("section", { class: "card" },
+      h("div", { class: "profile-head" }, avatar(p.name, p.avatar, { big: true }),
+        h("div", {}, h("p", { class: "row-title" }, p.name, botTag(p.bot, p.fpr)), h("p", { class: "hint" }, p.bot.d))),
+      operatorBlock(p.bot, p.fpr, p.name),
+      p.bot.cmds?.length ? [h("p", { class: "label" }, t("bot.commands")),
+        h("ul", { class: "plain cmds" }, p.bot.cmds.map((x) => h("li", {}, h("code", {}, `/${x.c}`), x.d ? ` · ${x.d}` : "")))] : null,
+      h("p", { class: "hint" }, group ? t("bot.readsGroup") : t("bot.readsChat")),
+      h("button", { class: "link", onclick: () => go({ name: "verify", id: c.id }) }, c.verified ? t("verify.verified") : t("verify.check"))),
+    h("section", { class: "card" },
+      !group ? h("button", { type: "button", class: c.blocked ? "" : "danger-btn", onclick: async () => { await client.setBlocked(c.id, !c.blocked); go({ name: "chat", id: c.id }); } },
+        c.blocked ? t("bot.unblock") : t("bot.block")) : null,
+      group && c.myIndex === 0 ? h("button", { type: "button", class: "danger-btn", onclick: async (e) => {
+        if (!confirm(t("group.removeConfirm", { name: p.name }))) return;
+        e.target.disabled = true;
+        await client.removeMember(c.id, p.person);
+        go({ name: "group", id: c.id });
+      } }, t("bot.removeFromGroup")) : null,
+      group && c.myIndex !== 0 ? h("p", { class: "hint" }, t("bot.onlyCreatorRemoves")) : null),
+  ];
+}
+
+// --- views: linked devices ------------------------------------------------------------------
+// On the new device: show a QR code, then follow the conversations arriving.
+function renderLinkNew() {
+  const link = view.id ? client.links.find((l) => l.id === view.id) : null;
+  if (!link) {
+    const input = h("input", { id: "devlabel", maxlength: 30, value: defaultDeviceLabel() });
+    return [
+      h("header", { class: "bar" }, back(), h("h1", {}, t("link.title"))),
+      h("section", { class: "card" },
+        h("p", {}, t("link.newIntro")),
+        h("label", { for: "devlabel" }, t("link.deviceNameLabel")), input,
+        h("button", { class: "primary", onclick: async (e) => {
+          e.target.disabled = true;
+          const { id } = await client.startLink(input.value.trim() || defaultDeviceLabel());
+          go({ name: "linknew", id });
+        } }, t("link.showCode"))),
+    ];
+  }
+  const url = `${location.origin}${location.pathname}#l=${link.offer}`;
+  const got = client.convs.filter((c) => c.viaLink === link.id).length;
+  const waiting = link.pending?.length || 0;
+  const field = h("input", { id: "linkurl", readonly: true, value: url, onfocus: (e) => e.target.select() });
+  return [
+    h("header", { class: "bar" }, back(), h("h1", {}, t("link.title"))),
+    link.status !== "active"
+      ? h("section", { class: "card" },
+          h("p", {}, t("link.scanThis")),
+          qrNode(url),
+          h("details", {}, h("summary", {}, t("link.noCamera")),
+            h("p", { class: "hint" }, t("link.linkHint")),
+            field, h("button", { onclick: () => navigator.clipboard?.writeText(url) }, t("common.copyLink"))),
+          h("p", { class: "hint" }, t("link.waitingOther")))
+      : h("section", { class: "card" },
+          h("p", { class: "row-title" }, t("link.connectedTo", { device: link.label, name: link.peerName || client.me?.name })),
+          h("p", {}, t("link.codeIntro")),
+          h("p", { class: "code" }, link.code),
+          link.confirmed
+            ? h("p", { class: "ok-text" }, t("link.codesOk"))
+            : h("div", {},
+                h("p", { class: "warn" }, t("link.codeQuestion")),
+                h("div", { class: "actions" },
+                  h("button", { class: "primary", onclick: async (e) => { e.target.disabled = true; await client.confirmLink(link.id); render(); } }, t("link.yesSame")),
+                  h("button", { onclick: async () => {
+                    await client.unlink(link.id);
+                    notices.push(t("link.cancelled"));
+                    go({ name: "home" });
+                  } }, t("link.noDifferent")))),
+          h("p", {}, got || waiting
+            ? (waiting ? t("link.receivedWaiting", { n: got, waiting }) : t("link.received", { n: got }))
+            : t("link.receiving")),
+          h("p", { class: "hint" }, t("link.futureHint")),
+          h("button", { class: "primary", onclick: () => go({ name: "home" }) }, t("link.seeConvs"))),
+  ];
+}
+
+// On the existing device: the QR was scanned (link opened). Confirm, then share everything.
+function renderLinkConfirm() {
+  const offer = view.offer;
+  const done = view.linkId ? client.links.find((l) => l.id === view.linkId) : null;
+  if (!client.me) return [
+    h("header", { class: "hero" }, h("p", { class: "eyebrow" }, "Echo"), h("h1", {}, t("link.linkTitle"))),
+    h("section", { class: "card" }, h("p", {}, t("link.noConvsHere")),
+      h("button", { onclick: () => { forgetUrlLink(); go({ name: "home" }); } }, t("common.close")))];
+  if (done) {
+    const shared = done.shared?.length || 0;
+    return [
+      h("header", { class: "bar" }, h("h1", {}, t("link.linked", { device: done.label }))),
+      h("section", { class: "card" },
+        h("p", {}, t("link.codeIntro")),
+        h("p", { class: "code" }, done.code),
+        h("p", {}, t("link.sent", { n: shared, name: client.me.name, device: done.label })),
+        h("p", { class: "hint" }, t("link.sentHint")),
+        h("button", { class: "primary", onclick: () => go({ name: "home" }) }, t("common.done"))),
+    ];
+  }
+  const input = h("input", { id: "mylabel", maxlength: 30, value: defaultDeviceLabel() });
+  return [
+    h("header", { class: "bar" }, h("h1", {}, t("link.confirmTitle", { device: offer.d }))),
+    h("section", { class: "card" },
+      h("p", {}, t("link.confirmIntro", { device: offer.d })),
+      h("p", { class: "warn" }, t("link.confirmWarn")),
+      h("label", { for: "mylabel" }, t("link.thisDeviceName")), input,
+      h("div", { class: "actions" },
+        h("button", { class: "primary", onclick: async (e) => {
+          e.target.disabled = true;
+          e.target.textContent = t("link.sending");
+          try {
+            const link = await client.acceptLink(offer, input.value.trim() || defaultDeviceLabel());
+            forgetUrlLink();
+            go({ name: "linkconfirm", offer, linkId: link.id });
+          } catch (x) { e.target.disabled = false; notices.push(errText(x)); render(); }
+        } }, t("link.linkThis")),
+        h("button", { onclick: () => { forgetUrlLink(); go({ name: "home" }); } }, t("common.cancel")))),
+  ];
+}
+
+function renderFooter() {
+  const open = relayStatus.filter((r) => r.state === "open").length;
+  const offline = relayStatus.length > 0 && open === 0 && Date.now() - startedAt > 6000;
+  return h("div", { class: `netbar${offline ? " off" : ""}`, id: "netbar", role: "status" },
+    offline ? (client?.tor ? [icon("shield", "inline"), t("tor.notConnected")] : [icon("wifi-off", "inline"), t("common.offline")]) : null);
+}
+
+const wide = matchMedia("(min-width: 900px)");
+const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify"];
+const VIEWS = {
+  home: renderHome, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
+  newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
+  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, botinfo: renderBotInfo, about: renderAbout,
+};
+
+let lastViewKey = "";
+const viewKey = () => [view.name, view.id, view.joinId, view.invite?.s, view.groupId, view.offer?.s, view.linkId, view.person].join("|");
+
+// The open conversation's hue (Prairie) for the screens that belong to it.
+function viewHue() {
+  if (!["chat", "group", "verify", "botinfo"].includes(view.name)) return null;
+  return hueOf(client.convs.find((c) => c.id === view.id));
+}
+function render() {
+  // Keep what is being typed across re-renders triggered by incoming events (same screen only).
+  const active = document.activeElement?.id;
+  const values = {};
+  root.querySelectorAll("input[id]:not([type=checkbox]), textarea[id]").forEach((el) => { if (el.value) values[el.id] = el.value; });
+  const before = lastViewKey;
+  const oldList = root.querySelector(".messages");
+  ui.atBottom = !oldList || lastViewKey !== viewKey() || oldList.scrollHeight - oldList.scrollTop - oldList.clientHeight < 80;
+  const pending = takeInviteFromUrl();
+  let content;
+  if (pending && view.name !== "chat" && !(view.name === "join" && view.invite?.s === pending.s)) view = { name: "join", invite: pending };
+  const linkOffer = takeLinkFromUrl();
+  if (linkOffer && !(view.name === "linkconfirm" && view.offer?.s === linkOffer.s)) view = { name: "linkconfirm", offer: linkOffer };
+  let mainClass = `view-${view.name}`;
+  try {
+    if (!client.me && !["join", "linknew", "linkconfirm"].includes(view.name)) content = renderOnboarding();
+    else content = (VIEWS[view.name] || renderHome)();
+    // Wide screen: the conversation list stays on the left, the open conversation on the right.
+    if (content !== undefined && client.me && wide.matches && SPLIT_VIEWS.includes(view.name)) {
+      const right = view.name === "home"
+        ? [h("div", { class: "pane-empty" }, appLogo(), h("p", {}, t("home.pickOne")))]
+        : [content].flat();
+      content = h("div", { class: "split" },
+        h("aside", { class: "pane-list", "aria-label": t("home.title") }, ...[renderHome()].flat()),
+        h("section", { class: `pane-main view-${view.name}`, "data-hue": viewHue() }, ...right));
+      mainClass = "view-split";
+    }
+  } catch (e) {
+    // A bad record must never lock the user out of the app: show the error, keep the app usable.
+    console.error(e);
+    view = { name: "home" };
+    content = h("section", { class: "card" }, h("p", { class: "warn" }, t("common.renderError", { error: String(e.message || e) })),
+      h("button", { onclick: () => render() }, t("common.backToChats")));
+  }
+  if (content === undefined) return; // the view redirected and rendered already
+  const noticeEls = notices.map((n, i) => h("div", { class: "notice", role: "alert" }, n,
+    h("button", { class: "link", onclick: () => { notices.splice(i, 1); render(); } }, t("common.ok"))));
+  root.replaceChildren(...[topBar(), h("main", { class: mainClass, "data-hue": mainClass === "view-split" ? null : viewHue() }, ...noticeEls, ...[content].flat()), renderFooter(), renderSheet(), renderPanel()].filter(Boolean));
+  if (ui.sheet) queueMicrotask(() => document.querySelector(".sheet .react-btn")?.focus()); // keyboard users land in the menu
+  const unread = client.convs.reduce((a, c) => a + (c.unread || 0), 0);
+  document.title = unread ? `(${unread}) Echo` : "Echo";
+  if (unread > ui.unread) buzz(15); // a new message elsewhere
+  ui.unread = unread;
+  lastViewKey = viewKey();
+  if (lastViewKey !== before) return;
+  for (const [id, v] of Object.entries(values)) { const el = document.getElementById(id); if (el && !el.value) el.value = v; }
+  if (active) document.getElementById(active)?.focus();
+}
+
+// Re-render on data changes, except on the screens where the user is filling a form or sending links.
+function onChange() {
+  if (ui.sheet || ui.panel) return; // a menu or form is open: do not rebuild the screen under the finger
+  if (["compose", "send", "newgroup", "security"].includes(view.name)) return;
+  if ((view.name === "linkconfirm" && !view.linkId) || (view.name === "linknew" && !view.id)) return; // being filled in
+  render();
+}
+
+// Stored data is encrypted; with a passcode set, nothing can be read before it is entered.
+function unlockScreen(store) {
+  return new Promise((resolve) => {
+    const input = h("input", { id: "pass", type: "password", autocomplete: "current-password", required: true });
+    const err = h("p", { class: "warn", hidden: true });
+    const form = h("form", { class: "card", onsubmit: async (e) => {
+      e.preventDefault();
+      e.submitter && (e.submitter.disabled = true);
+      err.hidden = true;
+      try { await store.unlock(input.value); resolve(); }
+      catch (x) { err.textContent = errText(x); err.hidden = false; e.submitter && (e.submitter.disabled = false); input.select(); }
+    } },
+      h("label", { for: "pass" }, t("unlock.label")), input, err,
+      h("button", { class: "primary", type: "submit" }, t("unlock.button")),
+      h("p", { class: "hint" }, t("unlock.hint")));
+    root.replaceChildren(h("main", {}, h("header", { class: "hero" }, h("p", { class: "eyebrow" }, "Echo"), h("h1", {}, t("unlock.title"))), form));
+    input.focus();
+  });
+}
+
+function renderSecurity() {
+  const store = client.store;
+  const p1 = h("input", { id: "p1", type: "password", autocomplete: "new-password", minlength: 6 });
+  const p2 = h("input", { id: "p2", type: "password", autocomplete: "new-password", minlength: 6 });
+  const msg = h("p", { class: "hint" });
+  return [
+    h("header", { class: "bar" }, back(), h("h1", {}, t("settings.title"))),
+    profileCard(),
+    installCard(),
+    appearanceCard(),
+    prefsCard(),
+    ringtoneCard(),
+    torCard(),
+    h("section", { class: "card" },
+      h("p", { class: "section-title" }, t("settings.dataTitle")),
+      h("p", {}, store.mode === "passcode"
+        ? t("settings.dataPasscode")
+        : t("settings.dataBrowserKey")),
+      h("form", { onsubmit: async (e) => {
+        e.preventDefault();
+        if (p1.value.length < 6) { msg.textContent = t("settings.passTooShort"); return; }
+        if (p1.value !== p2.value) { msg.textContent = t("settings.passMismatch"); return; }
+        e.submitter && (e.submitter.disabled = true);
+        await store.setPasscode(p1.value);
+        go({ name: "security" });
+      } },
+        h("label", { for: "p1" }, store.mode === "passcode" ? t("settings.newPass") : t("settings.choosePass")), p1,
+        h("label", { for: "p2" }, t("settings.confirmPass")), p2, msg,
+        h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, store.mode === "passcode" ? t("settings.changePass") : t("settings.setPass")))),
+      store.mode === "passcode" ? h("div", { class: "actions" },
+        h("button", { onclick: () => { store.lock(); location.reload(); } }, t("settings.lockNow")),
+        h("button", { onclick: async () => { await store.setPasscode(null); go({ name: "security" }); } }, t("settings.removePass"))) : null,
+      h("p", { class: "hint" }, t("settings.passHint"))),
+    h("section", { class: "card" },
+      h("p", { class: "section-title" }, t("settings.devicesTitle")),
+      client.links.length
+        ? h("ul", { class: "plain" }, client.links.map((l) => h("li", {},
+            l.status === "active" ? `${t("settings.deviceLinkedOn", { device: l.label, date: new Date(l.created).toLocaleDateString(formatLocale()) })} ` : `${t("settings.deviceWaiting")} `,
+            h("button", { class: "link", onclick: async () => {
+              if (l.status === "active" && !confirm(t("settings.removeDeviceConfirm", { device: l.label }))) return;
+              await client.unlink(l.id);
+              go({ name: "security" });
+            } }, l.status === "active" ? t("settings.removeDevice") : t("common.cancel")))))
+        : h("p", { class: "hint" }, t("settings.noDevices")),
+      h("p", {}, t("settings.devicesHow")),
+      h("button", { onclick: () => go({ name: "linknew" }) }, t("settings.showCode")),
+      h("p", { class: "hint" }, t("settings.devicesHint"))),
+    h("section", { class: "card" },
+      h("p", { class: "section-title" }, t("settings.keysTitle")),
+      h("p", {}, t("settings.keysText")),
+      h("p", { class: "hint" }, window.OC_CODE_HASH ? t("settings.codeVerified", { hash: window.OC_CODE_HASH.slice(0, 16) }) : t("settings.codeUnverified"))),
+    howItWorks(),
+  ];
+}
+
+// Install as an app (PWA): from the browser's own prompt where there is one (Chrome, Edge, Android),
+// with instructions elsewhere (iPhone/iPad: Safari's Share menu). Hidden once Echo runs installed.
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; if (view.name === "security") render(); });
+window.addEventListener("appinstalled", () => { installPrompt = null; render(); });
+const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+function installCard() {
+  if (installed()) return null;
+  const notSafari = /CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent);
+  const how = installPrompt ? null
+    : isIOS ? (notSafari ? t("install.iosSafari") : t("install.ios"))
+    : /Android/.test(navigator.userAgent) ? t("install.android") : t("install.other");
+  return h("section", { class: "card" },
+    h("p", { class: "section-title" }, icon("smartphone", "inline"), t("install.title")),
+    h("p", {}, t("install.why")),
+    installPrompt
+      ? h("button", { class: "primary", onclick: async () => { await installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; render(); } }, t("install.button"))
+      : h("p", { class: "hint" }, how));
+}
+
+// The bar at the top: a new version to restart into, else a standing invitation to install Echo
+// (shown to everyone who uses it in a browser tab, once they have a profile: not dismissible).
+function topBar() {
+  if (ui.updateReady) return h("div", { class: "topbar", role: "status" },
+    icon("rotate-ccw"), h("span", { class: "topbar-text" }, t("update.ready")),
+    h("button", { class: "primary", onclick: () => location.reload() }, t("update.restart")));
+  if (!client?.me || installed() || ["join", "linknew", "linkconfirm"].includes(view.name)) return null;
+  const how = isIOS ? (/CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent) ? t("install.iosSafari") : t("install.ios"))
+    : /Android/.test(navigator.userAgent) ? t("install.android") : t("install.other");
+  return h("div", { class: "topbar", role: "region", "aria-label": t("install.title") },
+    h("img", { class: "topbar-icon", src: "img/icon-192.png", alt: "" }),
+    h("span", { class: "topbar-text" }, ui.installHelp ? how : [t("install.bar"), " ", h("button", { class: "link", onclick: () => go({ name: "about" }) }, t("install.more"))]),
+    installPrompt
+      ? h("button", { class: "primary", onclick: async () => { await installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; render(); } }, t("install.button"))
+      : h("button", { class: "primary", onclick: () => { ui.installHelp = !ui.installHelp; render(); } }, ui.installHelp ? t("common.ok") : t("install.button")));
+}
+
+// What Echo does not do: the page behind "Learn more" of the install bar.
+function renderAbout() {
+  const point = (ic, title, text) => h("li", {}, h("span", { class: "about-icon" }, icon(ic)), h("span", {}, h("span", { class: "t-title-s" }, title), h("span", { class: "t-body-s muted" }, text)));
+  return [
+    h("header", { class: "bar" }, back(), h("h1", {}, t("about.title"))),
+    h("section", { class: "card" },
+      h("ul", { class: "about-list" },
+        point("ban", t("about.adsTitle"), t("about.ads")),
+        point("eye-off", t("about.trackingTitle"), t("about.tracking")),
+        point("lock", t("about.dataTitle"), t("about.data")),
+        point("shield-check", t("about.installTitle"), t("about.install")),
+        point("triangle-alert", t("about.scamTitle"), t("about.scam")))),
+    installed() ? null : installCard(),
+  ];
+}
+
+// Updates. Every launch of the app is a navigation: the service worker then fetches the release
+// manifest and moves to a newer signed version by itself. An installed app can however stay open for
+// days: when it comes back to the foreground (and every 6 hours) ask for the current release and
+// offer to restart into it.
+async function checkUpdate() {
+  const sw = navigator.serviceWorker?.controller;
+  if (!sw || !window.OC_CODE_HASH || ui.updateReady) return;
+  navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {}); // sw.js itself
+  const res = await new Promise((resolve) => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = (e) => resolve(e.data);
+    sw.postMessage({ type: "status" }, [ch.port2]);
+    setTimeout(() => resolve(null), 15000);
+  });
+  if (res?.ok && res.hash && res.hash !== window.OC_CODE_HASH) { ui.updateReady = true; render(); }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkUpdate(); });
+setInterval(checkUpdate, 6 * 3600 * 1000);
+
+// Theme (four palettes) and light/dark: stored on this device, applied at once (theme.js).
+const THEME_INFO = { prairie: "appearance.prairie", pop: "appearance.pop", jardin: "appearance.jardin", terrasse: "appearance.terrasse" };
+function appearanceCard() {
+  const T = window.echoTheme;
+  if (!T) return null;
+  const { theme, mode } = T.get();
+  const choose = (next) => { T.set(next, T.get().mode); render(); };
+  const cards = h("div", { class: "theme-cards", role: "radiogroup", "aria-label": t("appearance.theme") }, T.THEMES.map((name) => {
+    const on = name === theme;
+    // Each card previews the theme itself: its own data-theme on the card.
+    return h("button", { type: "button", class: `theme-card${on ? " on" : ""}`, role: "radio", "aria-checked": on ? "true" : "false", tabindex: on ? "0" : "-1",
+      "data-theme-preview": name, onclick: () => choose(name),
+      onkeydown: (e) => {
+        const i = T.THEMES.indexOf(name), d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+        if (!d) return;
+        e.preventDefault();
+        choose(T.THEMES[(i + d + T.THEMES.length) % T.THEMES.length]);
+        queueMicrotask(() => document.querySelector(".theme-card.on")?.focus());
+      } },
+      h("span", { class: "mini", "aria-hidden": "true" }, h("span", { class: "mini-theirs" }), h("span", { class: "mini-mine" })),
+      h("span", { class: "theme-name t-title-s" }, name[0].toUpperCase() + name.slice(1)),
+      h("span", { class: "t-label muted" }, t(THEME_INFO[name])));
+  }));
+  const seg = h("div", { class: "segmented", role: "radiogroup", "aria-label": t("appearance.mode") }, T.MODES.map((md) =>
+    h("button", { type: "button", role: "radio", "aria-checked": md === mode ? "true" : "false", class: md === mode ? "on" : "", onclick: () => { T.set(T.get().theme, md); render(); } },
+      icon(md === "system" ? "monitor" : md === "light" ? "sun" : "moon"), t(`appearance.${md}`))));
+  return h("section", { class: "card" },
+    h("p", { class: "section-title" }, t("appearance.title")),
+    h("p", { class: "label" }, t("appearance.theme")), cards,
+    h("p", { class: "label" }, t("appearance.mode")), seg);
+}
+
+function profileCard() {
+  const name = h("input", { id: "pname", maxlength: 40, value: client.me.name, autocomplete: "given-name" });
+  let chosen = client.me.avatar || null;
+  const saved = h("p", { class: "ok-text", hidden: true }, t("settings.saved"));
+  return h("section", { class: "card profile" },
+    h("div", { class: "profile-head" }, avatar(client.me.name, client.me.avatar, { big: true }),
+      h("div", {}, h("p", { class: "row-title" }, client.me.name), h("p", { class: "hint" }, t("settings.profileHint")))),
+    h("label", { for: "pname" }, t("settings.firstName")), name,
+    h("p", { class: "label" }, t("common.avatar")),
+    avatarPicker(chosen, (a) => { chosen = a; }, { none: true }),
+    h("button", { class: "primary", onclick: async () => { await client.setProfile({ name: name.value.trim(), avatar: chosen }); saved.hidden = false; go({ name: "security" }); } }, t("settings.save")),
+    saved,
+    h("p", { class: "hint" }, t("settings.profileChangeHint")));
+}
+
+// Notifications without any server: shown while the app is open in the background (a tab, or a phone
+// that has not frozen the page yet). Closed app = nothing, until a push service exists.
+const canNotify = "Notification" in window;
+async function enableNotifications() {
+  if (!canNotify) return false;
+  const perm = await Notification.requestPermission();
+  await client.setPrefs({ notify: perm === "granted" });
+  if (perm === "granted") await enablePush();
+  return perm === "granted";
+}
+
+// Notifications when Echo is closed: this device subscribes to its browser's push service with its
+// own VAPID key, and gives the address to its contacts inside each conversation (see push.js). What
+// arrives is a content-free wake-up: the service worker shows "New message", nothing else.
+const canPush = "PushManager" in window && "serviceWorker" in navigator;
+async function enablePush() {
+  if (!canPush || client.tor || !canNotify || Notification.permission !== "granted") return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let vapid = await client.store.get("vapid");
+    if (!vapid) { vapid = await newVapid(); await client.store.set("vapid", vapid); }
+    let sub = await reg.pushManager.getSubscription();
+    const subKey = sub?.options?.applicationServerKey ? b64u.enc(new Uint8Array(sub.options.applicationServerKey)) : null;
+    if (sub && subKey !== vapid.pub) { await sub.unsubscribe(); sub = null; }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u.dec(vapid.pub) });
+    const direct = DIRECT_PUSH_HOSTS.includes(new URL(sub.endpoint).hostname);
+    const via = direct ? null : PUSH_FORWARDERS[0] || null;
+    ui.pushState = direct || via ? "ok" : "noForwarder";
+    const cur = client.pushTarget;
+    if (!cur || cur.e !== sub.endpoint || cur.vp !== vapid.pub || cur.via !== via) await client.setPushTarget({ e: sub.endpoint, vp: vapid.pub, vk: vapid.priv, via });
+  } catch (e) { console.warn("push", e); ui.pushState = "failed"; }
+}
+async function disablePush() {
+  try { (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.unsubscribe(); } catch {}
+  if (client.pushTarget) await client.setPushTarget(null);
+  ui.pushState = null;
+}
+async function notify(conv, m) {
+  if (!canNotify || !client.prefs.notify || Notification.permission !== "granted" || document.visibilityState === "visible") return;
+  const title = conv.kind === "group" ? `${m.sender} · ${conv.name}` : convTitle(conv);
+  const body = client.prefs.preview ? (m.file ? snippet(m) : m.text) : t("notify.newMessage");
+  const opts = { body, tag: conv.id, renotify: true, icon: "img/icon-192.png", badge: "img/badge-96.png", data: { conv: conv.id } };
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) return reg.showNotification(title, opts);
+    const n = new Notification(title, opts);
+    n.onclick = () => { window.focus(); go({ name: "chat", id: conv.id }); };
+  } catch (e) { console.warn(e); }
+}
+function notifSuggestion() {
+  if (!canNotify || Notification.permission !== "default" || client.prefs.notify || ui.notifDismissed) return null;
+  return h("section", { class: "tip" },
+    h("span", { class: "tip-icon" }, icon("bell")),
+    h("span", { class: "tip-text" }, h("span", { class: "t-title-s" }, t("home.notifTitle")), h("span", { class: "t-body-s" }, t("home.notifAsk"))),
+    h("div", { class: "actions" },
+      h("button", { class: "text", onclick: () => { ui.notifDismissed = true; render(); } }, t("home.notifNotNow")),
+      h("button", { class: "primary", onclick: async () => { await enableNotifications(); render(); } }, t("home.notifEnable"))));
+}
+function toggle(id, label, hint, checked, onChange) {
+  const box = h("input", { type: "checkbox", id, role: "switch", class: "switch", onchange: (e) => onChange(e.target.checked, e.target) });
+  box.checked = checked;
+  return h("div", { class: "pref" }, h("label", { for: id, class: "pref-label" }, h("span", {}, label), hint ? h("span", { class: "hint" }, hint) : null), box);
+}
+function prefsCard() {
+  const p = client.prefs;
+  return h("section", { class: "card" },
+    h("p", { class: "section-title" }, t("settings.prefsTitle")),
+    languagePicker(),
+    regionPicker(),
+    clockPicker(),
+    canNotify ? toggle("p-notify", t("settings.notif"), t("settings.notifHint"), p.notify && Notification.permission === "granted",
+      async (on, el) => { if (on) { el.checked = await enableNotifications(); if (!el.checked) notices.push(t("settings.notifDenied")); } else { await client.setPrefs({ notify: false }); await disablePush(); } render(); }) : null,
+    canNotify && p.notify && ui.pushState ? h("p", { class: "hint" }, t(`settings.push.${ui.pushState}`)) : null,
+    canNotify ? toggle("p-preview", t("settings.preview"), t("settings.previewHint"), p.preview, (on) => client.setPrefs({ preview: on })) : null,
+    toggle("p-read", t("settings.readReceipts"), t("settings.readReceiptsHint"), p.readReceipts !== false, (on) => client.setPrefs({ readReceipts: on })));
+}
+
+// The ringtone for incoming calls (each one plays when chosen).
+function ringtoneCard() {
+  if (!window.RTCPeerConnection) return null;
+  const cur = client.prefs.ringtone || DEFAULT_RINGTONE;
+  return h("section", { class: "card" },
+    h("p", { class: "section-title" }, icon("phone", "inline"), t("ring.title")),
+    h("div", { class: "ringtones", role: "radiogroup", "aria-label": t("ring.title") }, RINGTONE_NAMES.map((name) =>
+      h("button", { type: "button", role: "radio", "aria-checked": name === cur ? "true" : "false", class: `ringtone${name === cur ? " on" : ""}`,
+        onclick: async () => { previewRingtone(name); await client.setPrefs({ ringtone: name }); render(); } },
+        icon(name === cur ? "volume-2" : "play"), t(`ring.${name}`)))));
+}
+
+// Tor mode: every connection goes to onion relays only. Meant for Tor Browser.
+function torCard() {
+  const on = client.tor;
+  return h("section", { class: "card" },
+    h("p", { class: "section-title" }, icon("shield", "inline"), t("tor.title")),
+    h("p", {}, on ? t("tor.isOn") : t("tor.explain")),
+    h("ul", { class: "plain strict-list" }, h("li", {}, t("tor.point1")), h("li", {}, t("tor.point2")), h("li", {}, t("tor.point3"))),
+    h("button", { class: on ? "danger-btn" : "", onclick: async () => {
+      if (!confirm(on ? t("tor.confirmOff") : t("tor.confirmOn"))) return;
+      await client.setPrefs({ tor: !on });
+      location.reload();
+    } }, on ? t("tor.turnOff") : t("tor.turnOn")));
+}
+
+// Language of the interface: saved with the other preferences (encrypted store), applied at once.
+function languagePicker() {
+  const select = h("select", { id: "p-lang", onchange: async (e) => {
+    const lang = e.target.value;
+    setLang(lang);
+    try { localStorage.setItem(LANG_KEY, lang); } catch {} // for boot.js and the unlock screen, which run before the store is open
+    await client.setPrefs({ lang });
+    render();
+  } }, Object.entries(LANGS).map(([code, name]) => h("option", { value: code, lang: code, selected: code === getLang() }, name)));
+  return h("div", { class: "pref" }, h("label", { for: "p-lang", class: "pref-label" }, h("span", {}, t("settings.language"))), select);
+}
+
+// Region format (dates, times, numbers): automatic, or forced. Each choice shows how a time and a date look.
+function regionPicker() {
+  const sample = (loc) => { try { const d = new Date(2026, 11, 7, 16, 30); return `${d.toLocaleTimeString(loc, { hour: "numeric", minute: "2-digit" })} · ${d.toLocaleDateString(loc, { day: "numeric", month: "short" })}`; } catch { return ""; } };
+  const name = (loc) => { try { return new Intl.DisplayNames([getLang()], { type: "language" }).of(loc); } catch { return loc; } };
+  const cur = client.prefs.region || "auto";
+  const select = h("select", { id: "p-region", onchange: async (e) => { setRegion(e.target.value); await client.setPrefs({ region: e.target.value }); render(); } },
+    h("option", { value: "auto", selected: cur === "auto" }, `${t("settings.clockAuto")} (${sample(formatLocale())})`),
+    REGIONS.map((r) => h("option", { value: r, selected: r === cur }, `${name(r)} · ${sample(r)}`)));
+  return h("div", { class: "pref" }, h("label", { for: "p-region", class: "pref-label" }, h("span", {}, t("settings.region"))), select);
+}
+
+// 24 h or 12 h clock (automatic: from the region and time zone).
+function clockPicker() {
+  const cur = client.prefs.clock || "auto";
+  return h("div", { class: "pref pref-stack" }, h("span", { class: "pref-label" }, h("span", {}, t("settings.clock"))),
+    h("div", { class: "segmented", role: "radiogroup", "aria-label": t("settings.clock") }, ["auto", "24", "12"].map((c) =>
+      h("button", { type: "button", role: "radio", "aria-checked": c === cur ? "true" : "false", class: c === cur ? "on" : "",
+        onclick: async () => { setClock(c); await client.setPrefs({ clock: c }); render(); } },
+        c === "auto" ? t("settings.clockAuto") : c === "24" ? "16:30" : t("settings.clock12")))));
+}
+
+// For the curious: what travels where. Nothing of this is needed to use the app.
+function howItWorks() {
+  const open = relayStatus.filter((r) => r.state === "open").length;
+  return h("details", { class: "card how" },
+    h("summary", {}, t("settings.howTitle")),
+    h("p", {}, t("settings.howText")),
+    h("p", { class: "hint" }, t("settings.relays", { open, total: relayStatus.length || DEFAULT_RELAYS.length })),
+    h("p", { class: "hint" }, window.OC_CODE_HASH ? t(window.OC_SIGNED ? "settings.codeVersionSigned" : "settings.codeVersion", { hash: window.OC_CODE_HASH.slice(0, 12) }) : t("settings.codeNoCheck")),
+    window.OC_UNVERIFIED ? h("p", { class: "warn" }, t("settings.codeUnverifiedWarn")) : null);
+}
+
+async function start() {
+  let hint = null;
+  try { hint = localStorage.getItem(LANG_KEY); } catch {}
+  setLang(detectLang(hint)); // until the saved preference can be read (after unlocking)
+  root.replaceChildren(h("p", { class: "loading" }, t("common.loading")));
+  const store = await openStore(profile);
+  if (store.locked) await unlockScreen(store);
+  const lang = (await store.get("prefs"))?.lang;
+  setLang(detectLang(lang || hint)); // the saved choice, before anything is drawn
+  root.replaceChildren(h("p", { class: "loading" }, t("common.loading")));
+  client = new Client(store, {
+    onChange,
+    onRelayStatus: (s) => { relayStatus = s; document.getElementById("netbar")?.replaceWith(renderFooter()); },
+    onNotice: (n) => { if (!notices.includes(n)) notices = [...notices, n].slice(-4); render(); },
+    onMessage: (conv, m) => notify(conv, m),
+  });
+  client.t = t; // notices and chat lines from the protocol client, in the interface language
+  client.onErase = onErase;
+  calls = new Calls(client, { onChange: () => { renderCall(); render(); }, onLine: (id, key, params) => client.addCallLine(id, key, params), t });
+  // Countdowns of ephemeral messages on the open conversation: refreshed every 5 s.
+  setInterval(() => {
+    const c = view.name === "chat" && client.convs.find((x) => x.id === view.id);
+    if (c && c.messages?.some((m) => m.eph?.seen) && !document.activeElement?.matches?.("textarea, input")) render();
+  }, 5000);
+  navigator.serviceWorker?.addEventListener("message", (e) => {
+    if (e.data?.type === "open" && client.convs.some((c) => c.id === e.data.conv)) go({ name: "chat", id: e.data.conv });
+  });
+  wide.addEventListener("change", () => render());
+  await client.init();
+  setClock(client.prefs.clock);
+  setRegion(client.prefs.region);
+  // The service worker shows the wake-up notification in the interface language.
+  navigator.serviceWorker?.controller?.postMessage({ type: "notify-text", text: t("notify.newMessage") });
+  if (client.prefs.notify && canNotify && Notification.permission === "granted") setTimeout(() => (client.tor ? disablePush() : enablePush()), 2000);
+  try { botChecks = (await client.store.get("botChecks")) || {}; } catch {}
+  window.addEventListener("hashchange", () => { if (/[#&][il]=/.test(location.hash)) render(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && view.name === "chat") render(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (ui.sheet || ui.emoji || ui.panel)) { ui.sheet = null; ui.emoji = false; ui.panel = null; render(); } });
+  render();
+  resumeLive();
+}
+
+start().catch((e) => {
+  root.replaceChildren(h("section", { class: "card" }, h("h1", {}, t("common.startError")), h("p", {}, errText(e))));
+  console.error(e);
+});

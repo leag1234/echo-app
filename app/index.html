@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-VmcVrGu9+9yuG+JTctsDNtqmq6VzbsnexNLNXwIEXwE='; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; media-src blob:; connect-src 'self' wss: ws://*.onion https://nostr.download https://blossom.yakihonne.com https://*/.well-known/echo-bots.json https://updates.push.services.mozilla.com; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#F7F6F1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Echo">
+<title>Echo</title>
+<link rel="manifest" href="app.webmanifest">
+<link rel="icon" href="favicon.ico" sizes="32x32">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="foundations.css">
+<link rel="stylesheet" href="app.css">
+<script src="theme.js"></script>
+<script type="importmap">
+{ "imports": {
+  "ts-mls": "./vendor/ts-mls/src/index.js",
+  "@hpke/core": "./vendor/@hpke/core/esm/mod.js",
+  "@hpke/common": "./vendor/@hpke/common/esm/mod.js",
+  "@hpke/hybridkem-x-wing": "./vendor/@hpke/hybridkem-x-wing/esm/mod.js",
+  "mlkem": "./vendor/mlkem/esm/mod.js",
+  "@noble/hashes/hmac": "./vendor/@noble/hashes/hmac.js",
+  "@noble/hashes/sha2": "./vendor/@noble/hashes/sha2.js",
+  "@noble/hashes/": "./vendor/@noble/hashes/",
+  "@noble/curves/": "./vendor/@noble/curves/",
+  "@noble/ciphers/": "./vendor/@noble/ciphers/",
+  "@noble/post-quantum/": "./vendor/@noble/post-quantum/"
+} }
+</script>
+</head>
+<body>
+<div id="app"><div class="boot"><img class="app-logo pulse-seal" src="img/echo-icon.svg" alt="" width="56" height="56"><p class="loading">Checking the code…</p></div></div>
+<script type="module" src="boot.js"></script>
+</body>
+</html>
