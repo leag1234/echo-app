@@ -526,7 +526,7 @@ export default {
   "install.button": "Instalar",
   "install.ios": "En Safari: toca Compartir (el cuadrado con una flecha) y luego “Añadir a pantalla de inicio”.",
   "install.iosSafari": "Abre Echo en Safari, toca Compartir y luego “Añadir a pantalla de inicio”.",
-  "install.android": "En el menú del navegador (⋮), elige “Instalar aplicación” o “Añadir a pantalla de inicio”.",
+  "install.android": "En el menú del navegador (⋮), toca “Instalar aplicación” y luego “Instalar”.",
   "install.other": "En la barra de direcciones o el menú del navegador, elige “Instalar Echo” (Chrome, Edge) o añádelo al Dock (Safari).",
   "install.bar": "Instala Echo: sin anuncios, sin rastreo, nadie lee tus mensajes.",
   "update.ready": "Hay una nueva versión de Echo lista.",
@@ -599,4 +599,5 @@ export default {
   "ring.velours": "Trino aterciopelado",
   "ring.arpege": "Arpegio de los 90",
   "ring.lent": "Trino lento",
+  "compose.pickFailed": "No se pudieron abrir tus contactos ({error}). Escribe el nombre y el número.",
 };

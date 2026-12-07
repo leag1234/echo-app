@@ -39,4 +39,8 @@
     },
   };
   apply();
+  // Chrome says "this site can be installed" early, often before the app has loaded: keep the event
+  // so that Echo's Install button can open the browser's own install dialog.
+  addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); window.echoInstallPrompt = e; dispatchEvent(new Event("echo-installable")); });
+  addEventListener("appinstalled", () => { window.echoInstallPrompt = null; });
 })();

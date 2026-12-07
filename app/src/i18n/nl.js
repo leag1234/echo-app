@@ -526,7 +526,7 @@ export default {
   "install.button": "Installeren",
   "install.ios": "In Safari: tik op Deel (het vierkant met een pijl) en dan op ‘Zet op beginscherm’.",
   "install.iosSafari": "Open Echo in Safari, tik op Deel en dan op ‘Zet op beginscherm’.",
-  "install.android": "Kies in het browsermenu (⋮) ‘App installeren’ of ‘Toevoegen aan startscherm’.",
+  "install.android": "Tik in het browsermenu (⋮) op ‘App installeren’ en daarna op ‘Installeren’.",
   "install.other": "Kies in de adresbalk of het browsermenu ‘Echo installeren’ (Chrome, Edge) of voeg het toe aan het Dock (Safari).",
   "install.bar": "Installeer Echo: geen reclame, geen tracking, niemand leest je berichten.",
   "update.ready": "Er staat een nieuwe versie van Echo klaar.",
@@ -599,4 +599,5 @@ export default {
   "ring.velours": "Fluwelen triller",
   "ring.arpege": "Jaren-90-arpeggio",
   "ring.lent": "Langzame triller",
+  "compose.pickFailed": "Je contacten konden niet worden geopend ({error}). Typ de naam en het nummer in plaats daarvan.",
 };

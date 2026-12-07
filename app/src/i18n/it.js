@@ -526,7 +526,7 @@ export default {
   "install.button": "Installa",
   "install.ios": "In Safari: tocca Condividi (il quadrato con la freccia), poi “Aggiungi alla schermata Home”.",
   "install.iosSafari": "Apri Echo in Safari, poi tocca Condividi e “Aggiungi alla schermata Home”.",
-  "install.android": "Nel menu del browser (⋮), scegli “Installa app” o “Aggiungi a schermata Home”.",
+  "install.android": "Nel menu del browser (⋮), tocca “Installa app”, poi “Installa”.",
   "install.other": "Nella barra degli indirizzi o nel menu del browser, scegli “Installa Echo” (Chrome, Edge) o aggiungilo al Dock (Safari).",
   "install.bar": "Installa Echo: niente pubblicità, niente tracciamento, nessuno legge i tuoi messaggi.",
   "update.ready": "È pronta una nuova versione di Echo.",
@@ -599,4 +599,5 @@ export default {
   "ring.velours": "Trillo vellutato",
   "ring.arpege": "Arpeggio anni '90",
   "ring.lent": "Trillo lento",
+  "compose.pickFailed": "Impossibile aprire i contatti ({error}). Scrivi il nome e il numero.",
 };

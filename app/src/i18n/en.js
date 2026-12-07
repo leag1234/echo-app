@@ -534,7 +534,7 @@ export default {
   "install.button": "Install",
   "install.ios": "In Safari: tap Share (the square with an arrow), then “Add to Home Screen”.",
   "install.iosSafari": "Open Echo in Safari, then tap Share and “Add to Home Screen”.",
-  "install.android": "In your browser menu (⋮), choose “Install app” or “Add to Home screen”.",
+  "install.android": "In the browser menu (⋮), tap “Install app”, then “Install”.",
   "install.other": "In your browser's address bar or menu, choose “Install Echo” (Chrome, Edge) or add it to your Dock (Safari).",
   "update.ready": "A new version of Echo is ready.",
   "update.restart": "Restart",
@@ -607,4 +607,5 @@ export default {
   "ring.velours": "Velvet trill",
   "ring.arpege": "90s arpeggio",
   "ring.lent": "Slow trill",
+  "compose.pickFailed": "Your contacts could not be opened ({error}). Type the name and number instead.",
 };

@@ -525,7 +525,7 @@ export default {
   "install.button": "安装",
   "install.ios": "在 Safari 中：点按“分享”（带箭头的方框），然后选择“添加到主屏幕”。",
   "install.iosSafari": "请在 Safari 中打开 Echo，然后点按“分享”并选择“添加到主屏幕”。",
-  "install.android": "在浏览器菜单（⋮）中选择“安装应用”或“添加到主屏幕”。",
+  "install.android": "在浏览器菜单（⋮）中点按“安装应用”，然后点按“安装”。",
   "install.other": "在浏览器地址栏或菜单中选择“安装 Echo”（Chrome、Edge），或将其添加到程序坞（Safari）。",
   "install.bar": "安装 Echo：没有广告，没有追踪，没有人会读你的消息。",
   "update.ready": "Echo 新版本已就绪。",
@@ -598,4 +598,5 @@ export default {
   "ring.velours": "丝绒颤音",
   "ring.arpege": "90 年代琶音",
   "ring.lent": "慢速颤音",
+  "compose.pickFailed": "无法打开通讯录（{error}）。请直接输入姓名和号码。",
 };

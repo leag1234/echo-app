@@ -1018,13 +1018,19 @@ function renderCompose() {
   drawPicked();
   const pick = async () => {
     try {
-      const res = await navigator.contacts.select(["name", "tel", "email"], { multiple: !!group });
+      // Ask only for what this browser can give: asking for an unsupported field fails the whole call.
+      const can = await navigator.contacts.getProperties?.().catch(() => null) || ["name", "tel", "email"];
+      const props = ["name", "tel", "email"].filter((p) => can.includes(p));
+      const res = await navigator.contacts.select(props, { multiple: !!group });
       const people = res.map((c) => ({ name: c.name?.[0] || "", tel: c.tel?.[0] || "", email: c.email?.[0] || "" }));
       if (group && people.length > 1) { picked.push(...people); drawPicked(); return; }
       const p = people[0];
       if (!p) return;
       name.value = p.name; tel.value = p.tel; email.value = p.email;
-    } catch (e) { console.warn(e); }
+    } catch (e) {
+      console.warn(e);
+      if (e?.name !== "AbortError") { notices.push(t("compose.pickFailed", { error: String(e?.message || e) })); render(); }
+    }
   };
   const directs = client.convs.filter((c) => c.kind === "direct");
   const form = h("form", { class: "card", onsubmit: async (e) => {
@@ -1734,8 +1740,10 @@ function renderSecurity() {
 
 // Install as an app (PWA): from the browser's own prompt where there is one (Chrome, Edge, Android),
 // with instructions elsewhere (iPhone/iPad: Safari's Share menu). Hidden once Echo runs installed.
-let installPrompt = null;
-window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; if (view.name === "security") render(); });
+// The event itself is caught by theme.js, which runs before anything else (see there).
+let installPrompt = window.echoInstallPrompt || null;
+window.addEventListener("echo-installable", () => { installPrompt = window.echoInstallPrompt; render(); });
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; render(); });
 window.addEventListener("appinstalled", () => { installPrompt = null; render(); });
 const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 function installCard() {

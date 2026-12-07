@@ -525,7 +525,7 @@ export default {
   "install.button": "Installer",
   "install.ios": "Dans Safari : touchez Partager (le carré avec une flèche), puis « Sur l'écran d'accueil ».",
   "install.iosSafari": "Ouvrez Echo dans Safari, puis touchez Partager et « Sur l'écran d'accueil ».",
-  "install.android": "Dans le menu du navigateur (⋮), choisissez « Installer l'application » ou « Ajouter à l'écran d'accueil ».",
+  "install.android": "Dans le menu du navigateur (⋮), touchez « Installer l'application », puis « Installer ».",
   "install.other": "Dans la barre d'adresse ou le menu du navigateur, choisissez « Installer Echo » (Chrome, Edge) ou ajoutez-le au Dock (Safari).",
   "update.ready": "Une nouvelle version d'Echo est prête.",
   "update.restart": "Redémarrer",
@@ -598,4 +598,5 @@ export default {
   "ring.velours": "Trille velours",
   "ring.arpege": "Arpège 90s",
   "ring.lent": "Trille lent",
+  "compose.pickFailed": "Impossible d'ouvrir vos contacts ({error}). Saisissez plutôt le nom et le numéro.",
 };

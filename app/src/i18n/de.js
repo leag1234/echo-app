@@ -526,7 +526,7 @@ export default {
   "install.button": "Installieren",
   "install.ios": "In Safari: Tippe auf Teilen (das Quadrat mit Pfeil), dann auf „Zum Home-Bildschirm“.",
   "install.iosSafari": "Öffne Echo in Safari, tippe auf Teilen und dann auf „Zum Home-Bildschirm“.",
-  "install.android": "Wähle im Browsermenü (⋮) „App installieren“ oder „Zum Startbildschirm hinzufügen“.",
+  "install.android": "Tippe im Browsermenü (⋮) auf „App installieren“ und dann auf „Installieren“.",
   "install.other": "Wähle in der Adressleiste oder im Browsermenü „Echo installieren“ (Chrome, Edge) oder füge es zum Dock hinzu (Safari).",
   "install.bar": "Installiere Echo: keine Werbung, kein Tracking, niemand liest deine Nachrichten.",
   "update.ready": "Eine neue Version von Echo ist bereit.",
@@ -599,4 +599,5 @@ export default {
   "ring.velours": "Samt-Triller",
   "ring.arpege": "90er-Arpeggio",
   "ring.lent": "Langsamer Triller",
+  "compose.pickFailed": "Deine Kontakte ließen sich nicht öffnen ({error}). Gib Name und Nummer stattdessen ein.",
 };
