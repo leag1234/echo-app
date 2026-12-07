@@ -131,6 +131,10 @@ export default {
   "compose.titleGroup": "Inviter dans « {group} »",
   "compose.existing": "Déjà en conversation chiffrée :",
   "compose.pickContact": "Choisir dans le répertoire",
+  "compose.cardMany": "Ce fichier contient plusieurs contacts : le premier est repris.",
+  "compose.cardEmpty": "Aucun contact trouvé dans ce fichier.",
+  "compose.cardHint": "Depuis l'app Contacts, vous pouvez aussi partager un contact vers Echo (une fois Echo installé), ou l'enregistrer en fichier .vcf et l'importer ici.",
+  "compose.importCard": "Importer une fiche contact",
   "compose.removePerson": "Retirer {name}",
   "compose.orPerson": "Ou une personne",
   "compose.orType": "Ou saisir",
@@ -148,7 +152,7 @@ export default {
   "compose.send": "Envoyer",
   "compose.hintGroup": "Chaque personne reçoit son propre lien, utilisable une seule fois.",
   "compose.hint": "Votre message ne figure pas dans le SMS ou l'email : il est chiffré et se lit en ouvrant le lien qu'ils contiennent. Le numéro et l'adresse restent sur cet appareil.",
-  "compose.noPicker": "Ce navigateur ne donne pas accès au répertoire (c'est possible avec Chrome sur Android) : saisissez le numéro ou l'adresse.",
+  "compose.noPicker": "Ce navigateur ne peut pas ouvrir vos contacts : importez une fiche contact, ou saisissez le numéro ou l'adresse.",
 
   // --- handing the link to the SMS / mail app -------------------------------------------------
   "send.title": "Dernière étape",
@@ -599,5 +603,5 @@ export default {
   "ring.arpege": "Arpège 90s",
   "ring.lent": "Trille lent",
   "compose.pickFailed": "Impossible d'ouvrir vos contacts ({error}). Saisissez plutôt le nom et le numéro.",
-  "compose.pickUnavailable": "Ce navigateur ne peut pas ouvrir vos contacts : saisissez le nom et le numéro.",
+  "compose.pickUnavailable": "Ce navigateur ne peut pas ouvrir vos contacts : importez une fiche contact, ou saisissez le nom et le numéro.",
 };

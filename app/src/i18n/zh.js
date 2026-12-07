@@ -132,6 +132,10 @@ export default {
   "compose.titleGroup": "邀请加入“{group}”",
   "compose.existing": "已有加密聊天：",
   "compose.pickContact": "从通讯录选择",
+  "compose.cardMany": "此文件包含多个联系人：已填入第一个。",
+  "compose.cardEmpty": "此文件中没有找到联系人。",
+  "compose.cardHint": "你也可以在“通讯录”应用中把联系人分享给 Echo（安装 Echo 后），或将其保存为 .vcf 文件后在此导入。",
+  "compose.importCard": "导入联系人名片",
   "compose.removePerson": "移除 {name}",
   "compose.orPerson": "或选择一个人",
   "compose.orType": "或手动输入",
@@ -149,7 +153,7 @@ export default {
   "compose.send": "发送",
   "compose.hintGroup": "每个人都会收到专属链接，且只能使用一次。",
   "compose.hint": "你的消息不在短信或邮件正文里：它已加密，对方需打开其中的链接才能阅读。手机号和邮箱只保存在本设备上。",
-  "compose.noPicker": "此浏览器无法访问你的通讯录（Android 上的 Chrome 可以）：请手动输入手机号或邮箱。",
+  "compose.noPicker": "此浏览器无法打开通讯录：请导入联系人名片，或手动输入手机号或邮箱。",
 
   // --- handing the link to the SMS / mail app -------------------------------------------------
   "send.title": "最后一步",
@@ -599,5 +603,5 @@ export default {
   "ring.arpege": "90 年代琶音",
   "ring.lent": "慢速颤音",
   "compose.pickFailed": "无法打开通讯录（{error}）。请直接输入姓名和号码。",
-  "compose.pickUnavailable": "此浏览器无法打开通讯录：请输入姓名和号码。",
+  "compose.pickUnavailable": "此浏览器无法打开通讯录：请导入联系人名片，或输入姓名和号码。",
 };

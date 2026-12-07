@@ -139,6 +139,10 @@ export default {
   "compose.titleGroup": "Invite to “{group}”",
   "compose.existing": "Already in an encrypted chat:",
   "compose.pickContact": "Choose from contacts",
+  "compose.cardMany": "This file holds several contacts: the first one is filled in.",
+  "compose.cardEmpty": "No contact found in this file.",
+  "compose.cardHint": "From your Contacts app, you can also share a contact to Echo (once Echo is installed), or save it as a .vcf file and import it here.",
+  "compose.importCard": "Import a contact card",
   "compose.removePerson": "Remove {name}",
   "compose.orPerson": "Or one person",
   "compose.orType": "Or type it in",
@@ -156,7 +160,7 @@ export default {
   "compose.send": "Send",
   "compose.hintGroup": "Each person gets their own link, which works only once.",
   "compose.hint": "Your message isn't in the text or email: it is encrypted and read by opening the link they contain. The number and address stay on this device.",
-  "compose.noPicker": "This browser doesn't give access to your contacts (Chrome on Android does): type the number or address.",
+  "compose.noPicker": "This browser can't open your contacts list: import a contact card, or type the number or address.",
 
   // --- handing the link to the SMS / mail app -------------------------------------------------
   "send.title": "Last step",
@@ -608,5 +612,5 @@ export default {
   "ring.arpege": "90s arpeggio",
   "ring.lent": "Slow trill",
   "compose.pickFailed": "Your contacts could not be opened ({error}). Type the name and number instead.",
-  "compose.pickUnavailable": "This browser can't open your contacts list: type the name and the number.",
+  "compose.pickUnavailable": "This browser can't open your contacts list: import a contact card, or type the name and the number.",
 };

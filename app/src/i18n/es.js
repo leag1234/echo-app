@@ -131,6 +131,10 @@ export default {
   "compose.titleGroup": "Invitar a “{group}”",
   "compose.existing": "Ya en un chat cifrado:",
   "compose.pickContact": "Elegir de los contactos",
+  "compose.cardMany": "Este archivo contiene varios contactos: se usa el primero.",
+  "compose.cardEmpty": "No se encontró ningún contacto en este archivo.",
+  "compose.cardHint": "Desde tu app de Contactos también puedes compartir un contacto con Echo (una vez instalado Echo), o guardarlo como archivo .vcf e importarlo aquí.",
+  "compose.importCard": "Importar una ficha de contacto",
   "compose.removePerson": "Quitar a {name}",
   "compose.orPerson": "O una sola persona",
   "compose.orType": "O escríbelo",
@@ -148,7 +152,7 @@ export default {
   "compose.send": "Enviar",
   "compose.hintGroup": "Cada persona recibe su propio enlace, que solo funciona una vez.",
   "compose.hint": "Tu mensaje no va en el SMS ni en el correo: va cifrado y se lee abriendo el enlace que contienen. El número y la dirección se quedan en este dispositivo.",
-  "compose.noPicker": "Este navegador no da acceso a tus contactos (Chrome en Android sí): escribe el número o la dirección.",
+  "compose.noPicker": "Este navegador no puede abrir tus contactos: importa una ficha de contacto, o escribe el número o la dirección.",
 
   // --- handing the link to the SMS / mail app -------------------------------------------------
   "send.title": "Último paso",
@@ -600,5 +604,5 @@ export default {
   "ring.arpege": "Arpegio de los 90",
   "ring.lent": "Trino lento",
   "compose.pickFailed": "No se pudieron abrir tus contactos ({error}). Escribe el nombre y el número.",
-  "compose.pickUnavailable": "Este navegador no puede abrir tus contactos: escribe el nombre y el número.",
+  "compose.pickUnavailable": "Este navegador no puede abrir tus contactos: importa una ficha de contacto, o escribe el nombre y el número.",
 };

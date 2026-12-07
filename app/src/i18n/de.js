@@ -131,6 +131,10 @@ export default {
   "compose.titleGroup": "In „{group}“ einladen",
   "compose.existing": "Schon in einem verschlüsselten Chat:",
   "compose.pickContact": "Aus Kontakten auswählen",
+  "compose.cardMany": "Diese Datei enthält mehrere Kontakte: Der erste wird übernommen.",
+  "compose.cardEmpty": "In dieser Datei wurde kein Kontakt gefunden.",
+  "compose.cardHint": "In deiner Kontakte-App kannst du einen Kontakt auch mit Echo teilen (sobald Echo installiert ist) oder ihn als .vcf-Datei speichern und hier importieren.",
+  "compose.importCard": "Kontaktkarte importieren",
   "compose.removePerson": "{name} entfernen",
   "compose.orPerson": "Oder eine Person",
   "compose.orType": "Oder eintippen",
@@ -148,7 +152,7 @@ export default {
   "compose.send": "Senden",
   "compose.hintGroup": "Jede Person bekommt ihren eigenen Link, der nur einmal funktioniert.",
   "compose.hint": "Deine Nachricht steht nicht in der SMS oder E-Mail: Sie ist verschlüsselt und wird über den enthaltenen Link gelesen. Nummer und Adresse bleiben auf diesem Gerät.",
-  "compose.noPicker": "Dieser Browser bietet keinen Zugriff auf deine Kontakte (Chrome auf Android schon): Gib die Nummer oder Adresse ein.",
+  "compose.noPicker": "Dieser Browser kann deine Kontakte nicht öffnen: Importiere eine Kontaktkarte oder gib Nummer oder Adresse ein.",
 
   // --- handing the link to the SMS / mail app -------------------------------------------------
   "send.title": "Letzter Schritt",
@@ -600,5 +604,5 @@ export default {
   "ring.arpege": "90er-Arpeggio",
   "ring.lent": "Langsamer Triller",
   "compose.pickFailed": "Deine Kontakte ließen sich nicht öffnen ({error}). Gib Name und Nummer stattdessen ein.",
-  "compose.pickUnavailable": "Dieser Browser kann deine Kontakte nicht öffnen: Gib Name und Nummer ein.",
+  "compose.pickUnavailable": "Dieser Browser kann deine Kontakte nicht öffnen: Importiere eine Kontaktkarte oder gib Name und Nummer ein.",
 };

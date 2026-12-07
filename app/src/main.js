@@ -5,6 +5,7 @@ import { prepareFile, MAX_FILE_BYTES } from "./media.js";
 import { t, setLang, getLang, detectLang, locale, LANGS, formatLocale, hourCycle, setClock, setRegion, REGIONS } from "./i18n.js";
 import { newVapid, PUSH_FORWARDERS, DIRECT_PUSH_HOSTS } from "./push.js";
 import { Calls, RINGTONE_NAMES, DEFAULT_RINGTONE, previewRingtone } from "./call.js";
+import { parseVCards } from "./vcard.js";
 
 const params = new URLSearchParams(location.search);
 const profile = params.get("p") || "default"; // dev only: several identities in one browser
@@ -1020,6 +1021,22 @@ function renderCompose() {
   const drawPicked = () => pickedList.replaceChildren(...picked.map((p, i) => h("li", { class: "chip" }, p.name || p.tel || p.email,
     h("button", { type: "button", class: "link", "aria-label": t("compose.removePerson", { name: p.name || p.tel || p.email }), onclick: () => { picked.splice(i, 1); drawPicked(); } }, "×"))));
   drawPicked();
+  // People found in a contact card (imported here, or shared from the Contacts app): one fills the
+  // fields; several become chips when inviting into a group, otherwise the first one is used.
+  const cardNote = h("p", { class: "hint", role: "status" });
+  const fill = (people) => {
+    cardNote.textContent = !people.length ? t("compose.cardEmpty") : !group && people.length > 1 ? t("compose.cardMany") : "";
+    if (!people.length) return;
+    if (group && people.length > 1) { picked.push(...people); drawPicked(); return; }
+    const p = people[0];
+    name.value = p.name; tel.value = p.tel; email.value = p.email;
+  };
+  const cardInput = h("input", { type: "file", hidden: true, multiple: !!group, accept: ".vcf,.vcard,text/vcard,text/x-vcard,text/directory",
+    onchange: async () => {
+      const texts = await Promise.all([...cardInput.files].slice(0, 20).filter((f) => f.size < 1_000_000).map((f) => f.text().catch(() => "")));
+      cardInput.value = "";
+      fill(texts.flatMap((x) => parseVCards(x)));
+    } });
   const pick = async () => {
     try {
       // Ask only for what this browser can give: asking for an unsupported field fails the whole call.
@@ -1057,6 +1074,7 @@ function renderCompose() {
     go({ name: "send", ids, after: group ? { name: "chat", id: group.id } : { name: "pending", id: ids[0] } });
   } },
     canPick ? h("button", { type: "button", class: "primary", onclick: pick }, t("compose.pickContact")) : null,
+    h("button", { type: "button", class: canPick ? "" : "primary", onclick: () => cardInput.click() }, icon("user-plus", "inline"), t("compose.importCard")), cardInput, cardNote,
     pickedList,
     h("label", { for: "rname" }, canPick ? (group ? t("compose.orPerson") : t("compose.orType")) : group ? t("compose.whoInvite") : t("compose.toWhom")), name,
     h("label", { for: "rtel" }, t("compose.phone")), tel,
@@ -1067,7 +1085,15 @@ function renderCompose() {
       ? t("compose.hintGroup")
       : t("compose.hint")),
     !canPick ? h("p", { class: "hint" }, t("compose.noPicker")) : null,
+    h("p", { class: "hint" }, t("compose.cardHint")),
   );
+  // Filled in from a share (another app's Share menu), once.
+  const pre = view.prefill;
+  if (pre) {
+    delete view.prefill;
+    if (pre.text) text.value = pre.text;
+    if (pre.people?.length || !pre.text) fill(pre.people || []);
+  }
   return [
     h("header", { class: "bar" }, back(group ? { name: "group", id: group.id } : undefined),
       h("h1", {}, group ? t("compose.titleGroup", { group: group.name }) : t("compose.title"))),
@@ -2050,11 +2076,31 @@ async function start() {
   navigator.serviceWorker?.controller?.postMessage({ type: "notify-text", text: t("notify.newMessage") });
   if (client.prefs.notify && canNotify && Notification.permission === "granted") setTimeout(() => (client.tor ? disablePush() : enablePush()), 2000);
   try { botChecks = (await client.store.get("botChecks")) || {}; } catch {}
-  window.addEventListener("hashchange", () => { if (/[#&][il]=/.test(location.hash)) render(); });
+  window.addEventListener("hashchange", () => { if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && view.name === "chat") render(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (ui.sheet || ui.emoji || ui.panel)) { ui.sheet = null; ui.emoji = false; ui.panel = null; render(); } });
   render();
+  takeShared();
   resumeLive();
+}
+
+// Something shared to Echo from another app's Share menu (a contact card from Contacts, or text):
+// the service worker keeps it for a single read, and "New message" opens filled in.
+async function takeShared() {
+  if (!/^#share\b/.test(location.hash)) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  let s = null;
+  try {
+    const c = await caches.open("oc-share-v1");
+    const r = await c.match("shared");
+    await caches.delete("oc-share-v1");
+    if (r) s = await r.json();
+  } catch {}
+  if (!s) return;
+  const cards = [s.card, s.text].filter((x) => typeof x === "string" && /BEGIN:VCARD/i.test(x)).join("\n");
+  const words = [s.title, s.text, s.url].filter((x) => typeof x === "string" && x && !/BEGIN:VCARD/i.test(x));
+  const people = parseVCards(cards);
+  go({ name: "compose", prefill: { people, text: [...new Set(words)].join("\n").slice(0, 2000) } });
 }
 
 start().catch((e) => {

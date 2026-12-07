@@ -153,6 +153,21 @@ self.addEventListener("fetch", (e) => {
   let rel = url.pathname.slice(scope.pathname.length);
   if (rel === "") rel = "index.html";
   if (rel === "sw.js" || rel === "manifest.json" || rel === "manifest.sig") return;
+  if (rel === "share" && e.request.method === "POST") {
+    // Something shared from another app's Share menu (a contact card, text): kept for a single read
+    // by the page, which opens "New message" filled in. Never sent anywhere.
+    e.respondWith((async () => {
+      try {
+        const f = await e.request.formData();
+        const str = (k) => { const v = f.get(k); return typeof v === "string" ? v.slice(0, 4000) : ""; };
+        const files = f.getAll("card").filter((x) => typeof x !== "string" && x.size < 1_000_000).slice(0, 20);
+        const card = (await Promise.all(files.map((x) => x.text()))).join("\n");
+        await (await caches.open("oc-share-v1")).put("shared", new Response(JSON.stringify({ title: str("title"), text: str("text"), url: str("url"), card })));
+      } catch {}
+      return Response.redirect(new URL("./#share", self.registration.scope).href, 303);
+    })());
+    return;
+  }
   if (rel.startsWith("dev/")) {
     // Test pages: only on a developer's machine, never on the published site.
     if (!local) e.respondWith(blocked(rel, "test pages disabled"));

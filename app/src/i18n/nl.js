@@ -131,6 +131,10 @@ export default {
   "compose.titleGroup": "Uitnodigen voor ‘{group}’",
   "compose.existing": "Al in een versleutelde chat:",
   "compose.pickContact": "Kiezen uit contacten",
+  "compose.cardMany": "Dit bestand bevat meerdere contacten: het eerste wordt ingevuld.",
+  "compose.cardEmpty": "Geen contact gevonden in dit bestand.",
+  "compose.cardHint": "Vanuit je Contacten-app kun je een contact ook met Echo delen (zodra Echo geïnstalleerd is), of het als .vcf-bestand opslaan en hier importeren.",
+  "compose.importCard": "Contactkaart importeren",
   "compose.removePerson": "{name} verwijderen",
   "compose.orPerson": "Of één persoon",
   "compose.orType": "Of typ het zelf in",
@@ -148,7 +152,7 @@ export default {
   "compose.send": "Versturen",
   "compose.hintGroup": "Iedereen krijgt een eigen link, die maar één keer werkt.",
   "compose.hint": "Je bericht staat niet in de sms of e-mail: het is versleuteld en wordt gelezen via de link die erin staat. Het nummer en adres blijven op dit apparaat.",
-  "compose.noPicker": "Deze browser geeft geen toegang tot je contacten (Chrome op Android wel): typ het nummer of adres in.",
+  "compose.noPicker": "Deze browser kan je contacten niet openen: importeer een contactkaart, of typ het nummer of adres in.",
 
   // --- handing the link to the SMS / mail app -------------------------------------------------
   "send.title": "Laatste stap",
@@ -600,5 +604,5 @@ export default {
   "ring.arpege": "Jaren-90-arpeggio",
   "ring.lent": "Langzame triller",
   "compose.pickFailed": "Je contacten konden niet worden geopend ({error}). Typ de naam en het nummer in plaats daarvan.",
-  "compose.pickUnavailable": "Deze browser kan je contacten niet openen: typ de naam en het nummer.",
+  "compose.pickUnavailable": "Deze browser kan je contacten niet openen: importeer een contactkaart, of typ de naam en het nummer.",
 };
