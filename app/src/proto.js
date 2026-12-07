@@ -1526,6 +1526,11 @@ export class Client {
     }
     const h = evt.tags.find((t) => Array.isArray(t) && t[0] === "h")?.[1];
     if (typeof h !== "string" || !this.subscribedTags?.has(h)) return;
+    // Ephemeral events (strict messages, call answers) are for whoever is online at that moment. Some
+    // relays still replay them to a later subscription (seen with relay.primal.net): one that comes
+    // after the delivery window is dropped, so a message its sender saw as "not delivered" never
+    // shows up later. Relies on clocks agreeing within a few seconds.
+    if (evt.kind === EPH_KIND && Date.now() / 1000 - evt.created_at > (this.strictDeliveryMs ?? 20000) / 1000) { this.seen.add(evt.id); return; }
     const inv = this.invites.find((i) => i.joinTag === h);
     const join = this.joins.find((j) => j.welcomeTag === h && j.status === "waiting");
     const conv = this.convs.find((c) => c.tag === h);
@@ -1937,12 +1942,23 @@ export class Client {
 
   // --- sending --------------------------------------------------------------------------------
   async send(convId, text, { re } = {}) {
-    return this.enqueue(async () => {
-      const conv = this.convs.find((c) => c.id === convId);
-      await this.maintainKeys(conv);
-      if (re) return this._sendPayload(conv, { text, re }, { re });
-      await this._sendText(conv, text);
+    const conv = this.convs.find((c) => c.id === convId);
+    if (!conv) return;
+    // Shown at once ("sending"), without waiting for its turn in the queue (other messages, receipts).
+    const local = { id: newId(), from: "me", ts: Date.now(), text, ...(re ? { re } : {}), status: "sending" };
+    conv.messages.push(local);
+    this.onChange();
+    const r = await this.enqueue(async () => {
+      try {
+        await this.maintainKeys(conv);
+        return await this._sendPayload(conv, re ? { text, re } : { text }, {}, local);
+      } catch (e) {
+        local.status = "failed";
+        await this.save();
+        throw e;
+      }
     });
+    await r?.done; // resolves once the relays answered (the queue itself does not wait for them)
   }
 
   // --- reactions, replies, receipts ----------------------------------------------------------
@@ -2073,7 +2089,9 @@ export class Client {
     const evt = signEvent({ kind, ttl, tags: [["h", conv.tag]], content: b64(encode(mlsMessageEncoder, res.message)) });
     this.seen.add(evt.id);
     await this.save();
-    await this.pool.publish(evt);
+    // Not awaited: the queue must not wait for the slowest relay (up to 8 s) before the next message.
+    // Each relay still receives the events in the order they were made (one connection per relay).
+    this.pool.publish(evt);
   }
 
   async _sendText(conv, text, existing = null) {
@@ -2098,18 +2116,22 @@ export class Client {
     if (!existing) conv.messages.push(local);
     this.seen.add(evt.id);
     await this.save();
-    const acks = await this.pool.publish(evt);
-    local.acks = acks.filter((a) => a.ok).length;
-    local.status = local.acks > 0 ? "sent" : "failed";
-    local.sentMs = Date.now() - m.ts;
-    await this.save();
-    if (local.status === "sent" && !strict) this.wakeOthers(conv);
-    // Nothing is stored: without a delivery receipt soon, the other device was not online.
-    if (strict && local.status === "sent") setTimeout(() => this.enqueue(async () => {
-      if (local.delivery || local.status !== "sent" || !conv.messages.includes(local)) return;
-      local.status = "undelivered";
+    // Published without holding the queue: the next message must not wait for the slowest relay (up
+    // to 8 s). The ratchet is already saved; each relay still gets the events in order.
+    const done = this.pool.publish(evt).then((acks) => this.enqueue(async () => {
+      local.acks = acks.filter((a) => a.ok).length;
+      local.status = local.acks > 0 ? "sent" : "failed";
+      local.sentMs = Date.now() - m.ts;
       await this.save();
-    }), this.strictDeliveryMs ?? 20000);
+      if (local.status === "sent" && !strict) this.wakeOthers(conv);
+      // Nothing is stored: without a delivery receipt soon, the other device was not online.
+      if (strict && local.status === "sent") setTimeout(() => this.enqueue(async () => {
+        if (local.delivery || local.status !== "sent" || !conv.messages.includes(local)) return;
+        local.status = "undelivered";
+        await this.save();
+      }), this.strictDeliveryMs ?? 20000);
+    }));
+    return { local, done };
   }
 
   // --- calls (1:1, WebRTC) -------------------------------------------------------------------------
