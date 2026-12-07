@@ -1410,10 +1410,13 @@ export class Client {
       outbox: text ? [{ id: newId(), from: "me", text, ts: now, status: "link" }] : [],
     };
     this.invites.push(rec);
-    if (text || group) {
+    // This device's wake-up address (if notifications are on): the invitee's app wakes it once, when
+    // joining, since the conversation can only start once this device's Echo has opened. Never in Tor mode.
+    const w = !this.tor && this.pushTarget?.e ? this.pushTarget : undefined;
+    if (text || group || w) {
       // The first message travels sealed with the link secret: readable by whoever holds the link,
       // like the invitation itself, and by nobody else. The link stays short enough for an SMS.
-      const h = JSON.stringify({ n: this.me.name, a: cleanAvatar(this.me.avatar) || undefined, m: text ? { id: rec.outbox[0].id, text, ts: now } : null, g: group ? { name: group.name } : null });
+      const h = JSON.stringify({ n: this.me.name, a: cleanAvatar(this.me.avatar) || undefined, m: text ? { id: rec.outbox[0].id, text, ts: now } : null, g: group ? { name: group.name } : null, w });
       const sig = await this.signLabeled(this.cs(suite).impl, signKey, "hello", `${rec.helloTag}|${h}`);
       const evt = signEvent({ tags: [["h", rec.helloTag]], content: await seal(secret, "hello", { h, spk: b64(spk), sig }) });
       const acks = await this.pool.publish(evt);
@@ -1488,6 +1491,7 @@ export class Client {
       const evt = signEvent({ tags: [["h", await rendezvousTag(secret, "join")]], content: await seal(secret, "join", { n: this.me.name, kp: b64(kpMsg) }) });
       const res = await this.pool.publish(evt);
       join.publishedOn = res.filter((r) => r.ok).map((r) => r.relay);
+      this.wakeInviter(join);
       await this.save();
       return join;
     });
@@ -1556,9 +1560,19 @@ export class Client {
     let raw;
     try { raw = JSON.parse(body.h); } catch { return; }
     const m = raw?.m ? cleanPayload(raw.m, Date.now()) : null;
-    const hello = { n: str(raw?.n, 40) || "?", a: cleanAvatar(raw?.a), b: cleanBotInfo(raw?.b), m: m && m.text != null && !m.t ? { id: m.id, text: m.text, ts: m.ts } : null, g: raw?.g ? { name: str(raw.g.name, 60) || this.t("default.group") } : null };
+    const w = raw?.w ? cleanPushTarget(raw.w) : null;
+    const hello = { n: str(raw?.n, 40) || "?", a: cleanAvatar(raw?.a), b: cleanBotInfo(raw?.b), m: m && m.text != null && !m.t ? { id: m.id, text: m.text, ts: m.ts } : null, g: raw?.g ? { name: str(raw.g.name, 60) || this.t("default.group") } : null, w: w?.e ? w : null };
     if (peek) peek.hello = hello;
-    for (const j of joins) if (!j.hello) j.hello = hello;
+    for (const j of joins) { if (!j.hello) j.hello = hello; this.wakeInviter(j); }
+  }
+
+  // Wake the inviter's device (a notification with no content), once, after joining: the conversation
+  // starts only when the inviter's Echo opens. Not in Tor mode (it would leave Tor).
+  wakeInviter(join) {
+    const w = join.hello?.w;
+    if (!w || join.woke || this.tor || join.status !== "waiting" || !join.publishedOn?.length) return;
+    join.woke = true;
+    sendWake(w, { ttl: 7 * 86400 }).then((ok) => this.onWake?.(ok, "inviter"), () => this.onWake?.(false, "inviter"));
   }
 
   async onJoin(inv, evt) {
