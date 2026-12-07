@@ -38,6 +38,7 @@ const back = (v = { name: "home" }) => h("button", { class: "back icon-btn", "ar
 const convTitle = (c) => (c.kind === "group" ? c.name : c.label || c.peerName);
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 const canShare = typeof navigator.share === "function";
+const mobile = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || isIOS;
 // Some browsers announce the contact picker but cannot open it (the /e/OS browser: "Unable to open a
 // contact selector"): after such a failure, remembered on this device, the button is no longer shown.
 const pickerBroken = () => { try { return localStorage.getItem("echo-no-picker") === "1"; } catch { return false; } };
@@ -1030,6 +1031,7 @@ function renderCompose() {
     if (group && people.length > 1) { picked.push(...people); drawPicked(); return; }
     const p = people[0];
     name.value = p.name; tel.value = p.tel; email.value = p.email;
+    if (p.tel || p.email) known.open = view.known = true;
   };
   const cardInput = h("input", { type: "file", hidden: true, multiple: !!group, accept: ".vcf,.vcard,text/vcard,text/x-vcard,text/directory",
     onchange: async () => {
@@ -1045,9 +1047,7 @@ function renderCompose() {
       const res = await navigator.contacts.select(props, { multiple: !!group });
       const people = res.map((c) => ({ name: c.name?.[0] || "", tel: c.tel?.[0] || "", email: c.email?.[0] || "" }));
       if (group && people.length > 1) { picked.push(...people); drawPicked(); return; }
-      const p = people[0];
-      if (!p) return;
-      name.value = p.name; tel.value = p.tel; email.value = p.email;
+      if (people[0]) fill([people[0]]);
     } catch (e) {
       console.warn(e);
       if (e?.name !== "AbortError") {
@@ -1058,12 +1058,29 @@ function renderCompose() {
       }
     }
   };
+  // Number and address are optional: by default the person is chosen in the messaging app at the last
+  // step (the phone's Share menu), where the contacts already are.
+  const known = h("details", { class: "known", open: !!view.known, ontoggle: () => { view.known = known.open; } },
+    h("summary", {}, icon("chevron-right", "inline chev"), t("compose.known")),
+    h("label", { for: "rtel" }, t("compose.phone")), tel,
+    h("label", { for: "remail" }, t("compose.email")), email,
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "link", onclick: () => cardInput.click() }, icon("user-plus", "inline"), t("compose.importCard")),
+      // The browser has the contacts list but failed once (remembered): let the person try again, e.g.
+      // after allowing the browser to read contacts in Android's settings.
+      canPickApi && !canPick ? h("button", { type: "button", class: "link", onclick: () => {
+        try { localStorage.removeItem("echo-no-picker"); } catch {}
+        canPick = true;
+        notices = notices.filter((n) => n !== t("compose.pickUnavailable"));
+        pick().then(() => render());
+      } }, t("compose.retryPicker")) : null),
+    cardInput, cardNote);
   const directs = client.convs.filter((c) => c.kind === "direct");
   const form = h("form", { class: "card", onsubmit: async (e) => {
     e.preventDefault();
     const typed = { name: name.value.trim(), tel: tel.value.replace(/[^\d+]/g, ""), email: email.value.trim() };
     const people = [...picked, ...(typed.name || typed.tel || typed.email ? [typed] : [])];
-    if (!people.length) { name.focus(); return; }
+    if (!people.length || (!picked.length && !typed.name && !known.open)) { name.focus(); return; }
     if (!group && !text.value.trim()) { text.focus(); return; }
     e.submitter && (e.submitter.disabled = true);
     const ids = [];
@@ -1073,27 +1090,13 @@ function renderCompose() {
     }
     go({ name: "send", ids, after: group ? { name: "chat", id: group.id } : { name: "pending", id: ids[0] } });
   } },
-    canPick ? h("button", { type: "button", class: "primary", onclick: pick }, t("compose.pickContact")) : null,
-    h("button", { type: "button", class: canPick ? "" : "primary", onclick: () => cardInput.click() }, icon("user-plus", "inline"), t("compose.importCard")), cardInput, cardNote,
+    canPick ? h("button", { type: "button", class: "primary", onclick: pick }, icon("users", "inline"), t("compose.pickContact")) : null,
     pickedList,
-    h("label", { for: "rname" }, canPick ? (group ? t("compose.orPerson") : t("compose.orType")) : group ? t("compose.whoInvite") : t("compose.toWhom")), name,
-    h("label", { for: "rtel" }, t("compose.phone")), tel,
-    h("label", { for: "remail" }, t("compose.email")), email,
+    h("label", { for: "rname" }, group ? t("compose.whoInvite") : t("compose.toWhom")), name,
     h("label", { for: "ctext" }, t("compose.message")), text,
+    known,
     h("button", { class: "primary", type: "submit" }, group ? t("compose.prepareInvites") : t("compose.send")),
-    h("p", { class: "hint" }, group
-      ? t("compose.hintGroup")
-      : t("compose.hint")),
-    !canPick ? h("p", { class: "hint" }, t("compose.noPicker")) : null,
-    // The browser has the contacts list but failed once (remembered): let the person try again, e.g.
-    // after allowing the browser to read contacts in Android's settings.
-    canPickApi && !canPick ? h("button", { type: "button", class: "link", onclick: () => {
-      try { localStorage.removeItem("echo-no-picker"); } catch {}
-      canPick = true;
-      notices = notices.filter((n) => n !== t("compose.pickUnavailable"));
-      pick().then(() => render());
-    } }, t("compose.retryPicker")) : null,
-    h("p", { class: "hint" }, t("compose.cardHint")),
+    h("p", { class: "hint" }, group ? t("compose.hintGroup") : t("compose.hint")),
   );
   // Filled in from a share (another app's Share menu), once.
   const pre = view.prefill;
@@ -1133,9 +1136,13 @@ function renderSend() {
       h("div", { class: "actions" },
         tel ? h("a", { class: "button primary", href: smsHref, onclick: () => { copy(); mark(); } }, t("send.sms", { tel })) : null,
         mail ? h("a", { class: `button${tel ? "" : " primary"}`, href: mailHref, onclick: mark }, t("send.email", { email: mail })) : null,
-        canShare ? h("button", { type: "button", class: tel || mail ? "button" : "button primary", onclick: async () => {
+        // No number or address: the person is chosen in the app picked from the Share menu.
+        canShare ? h("button", { type: "button", class: tel || mail ? "button" : "button primary big", onclick: async () => {
           try { await navigator.share({ text: txt.sms }); mark(); } catch (e) { if (e.name !== "AbortError") await copy(); }
-        } }, t("send.share")) : null,
+        } }, tel || mail ? t("send.share") : t("send.shareMain")) : null,
+        // No Share menu (Firefox on a computer): the mail app, or the SMS app on a phone, without a recipient.
+        !canShare && !tel && !mail ? h("a", { class: "button primary", href: mailHref, onclick: () => { copy(); mark(); } }, t("send.emailAny")) : null,
+        !canShare && !tel && mobile ? h("a", { class: "button", href: smsHref, onclick: () => { copy(); mark(); } }, t("send.smsAny")) : null,
         h("button", { type: "button", class: "button", onclick: async (ev) => { await copy(); ev.target.textContent = t("send.copied"); } }, t("send.copy"))),
       copied,
       h("details", {}, h("summary", {}, t("send.showText", { chars: t("send.chars", { n: txt.sms.length }), parts: t("send.smsParts", { n: smsSegments(txt.sms) }) })), h("p", { class: "invite-text" }, txt.sms)),
@@ -1143,9 +1150,9 @@ function renderSend() {
   });
   return [
     h("header", { class: "bar" }, h("h1", {}, t("send.title"))),
-    h("p", { class: "hint" }, recs.length > 1
-      ? t("send.hintMany")
-      : t("send.hintOne")),
+    h("p", { class: "hint" }, recs.some((r) => !r.contact?.tel && !r.contact?.email)
+      ? t(canShare ? "send.hintPick" : "send.hintPickNoShare")
+      : recs.length > 1 ? t("send.hintMany") : t("send.hintOne")),
     ...cards,
     h("button", { type: "button", class: "primary", onclick: () => go(view.after || { name: "home" }) }, t("common.done")),
   ];

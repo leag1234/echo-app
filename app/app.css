@@ -437,6 +437,9 @@ video.att-img { width: min(100%, 18rem); }
 .pulse-seal { animation: sealing 1.2s ease-in-out infinite; }
 details summary { cursor: pointer; color: var(--text-muted); min-height: 2.75rem; display: flex; align-items: center; }
 details.how summary { color: var(--text); font-weight: 600; }
+details.known summary { gap: var(--space-1); }
+details.known .chev { transition: transform var(--dur-2) var(--ease-standard); }
+details.known[open] .chev { transform: rotate(90deg); }
 .invite-text { font-size: var(--fs-body-s); overflow-wrap: anywhere; color: var(--text-muted); margin-top: var(--space-2); }
 .invite-card { align-self: stretch; background: var(--surface); border-radius: var(--radius-l); padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; box-shadow: var(--shadow-1); }
 .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
