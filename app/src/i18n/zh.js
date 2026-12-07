@@ -599,4 +599,5 @@ export default {
   "ring.arpege": "90 年代琶音",
   "ring.lent": "慢速颤音",
   "compose.pickFailed": "无法打开通讯录（{error}）。请直接输入姓名和号码。",
+  "compose.pickUnavailable": "此浏览器无法打开通讯录：请输入姓名和号码。",
 };

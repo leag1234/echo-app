@@ -600,4 +600,5 @@ export default {
   "ring.arpege": "90er-Arpeggio",
   "ring.lent": "Langsamer Triller",
   "compose.pickFailed": "Deine Kontakte ließen sich nicht öffnen ({error}). Gib Name und Nummer stattdessen ein.",
+  "compose.pickUnavailable": "Dieser Browser kann deine Kontakte nicht öffnen: Gib Name und Nummer ein.",
 };

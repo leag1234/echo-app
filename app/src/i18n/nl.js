@@ -600,4 +600,5 @@ export default {
   "ring.arpege": "Jaren-90-arpeggio",
   "ring.lent": "Langzame triller",
   "compose.pickFailed": "Je contacten konden niet worden geopend ({error}). Typ de naam en het nummer in plaats daarvan.",
+  "compose.pickUnavailable": "Deze browser kan je contacten niet openen: typ de naam en het nummer.",
 };

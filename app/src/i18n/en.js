@@ -608,4 +608,5 @@ export default {
   "ring.arpege": "90s arpeggio",
   "ring.lent": "Slow trill",
   "compose.pickFailed": "Your contacts could not be opened ({error}). Type the name and number instead.",
+  "compose.pickUnavailable": "This browser can't open your contacts list: type the name and the number.",
 };

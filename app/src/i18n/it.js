@@ -600,4 +600,5 @@ export default {
   "ring.arpege": "Arpeggio anni '90",
   "ring.lent": "Trillo lento",
   "compose.pickFailed": "Impossibile aprire i contatti ({error}). Scrivi il nome e il numero.",
+  "compose.pickUnavailable": "Questo browser non può aprire i tuoi contatti: scrivi il nome e il numero.",
 };

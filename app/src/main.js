@@ -37,7 +37,11 @@ const back = (v = { name: "home" }) => h("button", { class: "back icon-btn", "ar
 const convTitle = (c) => (c.kind === "group" ? c.name : c.label || c.peerName);
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 const canShare = typeof navigator.share === "function";
-const canPick = "contacts" in navigator && typeof navigator.contacts?.select === "function";
+// Some browsers announce the contact picker but cannot open it (the /e/OS browser: "Unable to open a
+// contact selector"): after such a failure, remembered on this device, the button is no longer shown.
+const pickerBroken = () => { try { return localStorage.getItem("echo-no-picker") === "1"; } catch { return false; } };
+const canPickApi = "contacts" in navigator && typeof navigator.contacts?.select === "function";
+let canPick = canPickApi && !pickerBroken();
 const startedAt = Date.now();
 
 // --- icons (Lucide subset in icons/sprite.svg, see tools/icons.py) and the seal -------------------------
@@ -1029,7 +1033,12 @@ function renderCompose() {
       name.value = p.name; tel.value = p.tel; email.value = p.email;
     } catch (e) {
       console.warn(e);
-      if (e?.name !== "AbortError") { notices.push(t("compose.pickFailed", { error: String(e?.message || e) })); render(); }
+      if (e?.name !== "AbortError") {
+        canPick = false;
+        try { localStorage.setItem("echo-no-picker", "1"); } catch {}
+        notices.push(t("compose.pickUnavailable"));
+        render();
+      }
     }
   };
   const directs = client.convs.filter((c) => c.kind === "direct");
