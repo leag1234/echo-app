@@ -131,6 +131,7 @@ export default {
   "compose.titleGroup": "Inviter dans « {group} »",
   "compose.existing": "Déjà en conversation chiffrée :",
   "compose.pickContact": "Choisir dans le répertoire",
+  "compose.retryPicker": "Réessayer le répertoire",
   "compose.cardMany": "Ce fichier contient plusieurs contacts : le premier est repris.",
   "compose.cardEmpty": "Aucun contact trouvé dans ce fichier.",
   "compose.cardHint": "Depuis l'app Contacts, vous pouvez aussi partager un contact vers Echo (une fois Echo installé), ou l'enregistrer en fichier .vcf et l'importer ici.",

@@ -131,6 +131,7 @@ export default {
   "compose.titleGroup": "Invitar a “{group}”",
   "compose.existing": "Ya en un chat cifrado:",
   "compose.pickContact": "Elegir de los contactos",
+  "compose.retryPicker": "Volver a probar la lista de contactos",
   "compose.cardMany": "Este archivo contiene varios contactos: se usa el primero.",
   "compose.cardEmpty": "No se encontró ningún contacto en este archivo.",
   "compose.cardHint": "Desde tu app de Contactos también puedes compartir un contacto con Echo (una vez instalado Echo), o guardarlo como archivo .vcf e importarlo aquí.",

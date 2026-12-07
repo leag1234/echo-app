@@ -131,6 +131,7 @@ export default {
   "compose.titleGroup": "Uitnodigen voor ‘{group}’",
   "compose.existing": "Al in een versleutelde chat:",
   "compose.pickContact": "Kiezen uit contacten",
+  "compose.retryPicker": "Contactenlijst opnieuw proberen",
   "compose.cardMany": "Dit bestand bevat meerdere contacten: het eerste wordt ingevuld.",
   "compose.cardEmpty": "Geen contact gevonden in dit bestand.",
   "compose.cardHint": "Vanuit je Contacten-app kun je een contact ook met Echo delen (zodra Echo geïnstalleerd is), of het als .vcf-bestand opslaan en hier importeren.",

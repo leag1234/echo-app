@@ -132,6 +132,7 @@ export default {
   "compose.titleGroup": "邀请加入“{group}”",
   "compose.existing": "已有加密聊天：",
   "compose.pickContact": "从通讯录选择",
+  "compose.retryPicker": "重试通讯录",
   "compose.cardMany": "此文件包含多个联系人：已填入第一个。",
   "compose.cardEmpty": "此文件中没有找到联系人。",
   "compose.cardHint": "你也可以在“通讯录”应用中把联系人分享给 Echo（安装 Echo 后），或将其保存为 .vcf 文件后在此导入。",

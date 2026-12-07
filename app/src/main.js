@@ -1053,7 +1053,7 @@ function renderCompose() {
       if (e?.name !== "AbortError") {
         canPick = false;
         try { localStorage.setItem("echo-no-picker", "1"); } catch {}
-        notices.push(t("compose.pickUnavailable"));
+        if (!notices.includes(t("compose.pickUnavailable"))) notices.push(t("compose.pickUnavailable"));
         render();
       }
     }
@@ -1085,6 +1085,14 @@ function renderCompose() {
       ? t("compose.hintGroup")
       : t("compose.hint")),
     !canPick ? h("p", { class: "hint" }, t("compose.noPicker")) : null,
+    // The browser has the contacts list but failed once (remembered): let the person try again, e.g.
+    // after allowing the browser to read contacts in Android's settings.
+    canPickApi && !canPick ? h("button", { type: "button", class: "link", onclick: () => {
+      try { localStorage.removeItem("echo-no-picker"); } catch {}
+      canPick = true;
+      notices = notices.filter((n) => n !== t("compose.pickUnavailable"));
+      pick().then(() => render());
+    } }, t("compose.retryPicker")) : null,
     h("p", { class: "hint" }, t("compose.cardHint")),
   );
   // Filled in from a share (another app's Share menu), once.
