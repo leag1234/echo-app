@@ -1975,7 +1975,7 @@ const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify", "contacts", "
 const VIEWS = {
   home: renderHome, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
-  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, contactsAsk: renderContactsAsk, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
+  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, appearance: renderAppearance, contactsAsk: renderContactsAsk, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
 
 let lastViewKey = "";
@@ -2000,7 +2000,8 @@ function render() {
   if (pending && view.name !== "chat" && !(view.name === "join" && view.invite?.s === pending.s)) view = { name: "join", invite: pending };
   const linkOffer = takeLinkFromUrl();
   if (linkOffer && !(view.name === "linkconfirm" && view.offer?.s === linkOffer.s)) view = { name: "linkconfirm", offer: linkOffer };
-  let mainClass = `view-${view.name}`;
+  const wallClass = ["chat", "group", "pending", "write"].includes(view.name) ? " wall" : "";
+  let mainClass = `view-${view.name}${wallClass}`;
   try {
     if (!client.me && !["join", "linknew", "linkconfirm", "handoff"].includes(view.name)) content = renderOnboarding();
     // A new invitation can always be read and answered here; then the install screen.
@@ -2013,7 +2014,7 @@ function render() {
         : [content].flat();
       content = h("div", { class: "split" },
         h("aside", { class: "pane-list", "aria-label": t("home.title") }, ...[renderHome()].flat()),
-        h("section", { class: `pane-main view-${view.name}`, "data-hue": viewHue() }, ...right));
+        h("section", { class: `pane-main view-${view.name}${wallClass}`, "data-hue": viewHue() }, ...right));
       mainClass = "view-split";
     }
   } catch (e) {
@@ -2200,8 +2201,52 @@ setInterval(checkUpdate, 6 * 3600 * 1000);
 // Theme (four palettes) and light/dark: stored on this device, applied at once (theme.js).
 const THEME_INFO = { prairie: "appearance.prairie", pop: "appearance.pop", jardin: "appearance.jardin", terrasse: "appearance.terrasse" };
 function appearanceCard() {
+  if (!window.echoTheme) return null;
+  return h("section", { class: "card" },
+    h("button", { class: "row", type: "button", onclick: () => go({ name: "appearance" }) },
+      h("span", { class: "row-main" }, h("span", { class: "row-title" }, t("appearance.title")), h("span", { class: "row-sub" }, t("look.row"))),
+      icon("chevron-right", "inline")));
+}
+
+// --- Appearance: theme, light or dark, accent colour, chat wallpaper, bubbles, text size --------
+const ACCENT_DOT = { bleuet: "#3E5AA8", ocean: "#0B6A9E", lagon: "#0B6E63", prairie: "#2F6E24", moutarde: "#7A5600", abricot: "#A2461A", coquelicot: "#B0322A", framboise: "#A32A5E", lavande: "#6446B0", ardoise: "#4A5562" };
+function renderAppearance() {
   const T = window.echoTheme;
-  if (!T) return null;
+  if (!T) return go({ name: "security" });
+  const L = T.get();
+  const look = (next) => { T.look(next); render(); };
+  // A small conversation on the current wallpaper, with the real bubbles.
+  const msg = (from, text, time, first) => h("li", { class: `msg ${from}${first ? " first" : ""} last` },
+    h("div", { class: "bubble" }, h("span", { class: "text" }, text), h("span", { class: "meta" }, time, from === "me" ? h("span", { class: "ticks read" }, icon("check-check")) : null)));
+  const preview = h("div", { class: "look-preview wall", "aria-hidden": "true" },
+    h("ul", { class: "messages" }, msg("me", t("look.preview.out1"), "09:18", true), msg("peer", t("look.preview.in1"), "09:20", true), msg("me", t("look.preview.out2"), "09:22", true)));
+  const radio = (on, label, onclick, attrs = {}, ...children) => h("button", { type: "button", role: "radio", "aria-checked": on ? "true" : "false", "aria-label": label, title: label, onclick, ...attrs }, ...children);
+  const accents = h("div", { class: "accent-dots", role: "radiogroup", "aria-label": t("look.accent") },
+    radio(L.accent === "auto", t("look.accent.auto"), () => look({ accent: "auto" }), { class: "accent-dot auto" }),
+    Object.entries(ACCENT_DOT).map(([n, c]) => radio(L.accent === n, t(`look.accent.${n}`), () => look({ accent: n }), { class: "accent-dot", style: `--dot:${c}` })));
+  const walls = h("div", { class: "wall-grid", role: "radiogroup", "aria-label": t("look.wall") },
+    T.WALLS.map((w) => {
+      const shown = w === "auto" ? ({ prairie: "prairie", jardin: "menthe", pop: "aube", terrasse: "abricot" })[L.theme] : w;
+      return radio(L.wall === w, t(`look.wall.${w}`), () => look({ wall: w }), { class: "wall-pick" },
+        h("span", { class: "wall-swatch", "data-wall-preview": shown }), h("span", {}, t(`look.wall.${w}`)));
+    }));
+  const steps = Object.keys(T.TEXT);
+  const size = h("input", { id: "look-text", type: "range", min: 0, max: steps.length - 1, step: 1, value: steps.indexOf(L.text), "aria-label": t("look.text"),
+    oninput: (e) => look({ text: steps[Number(e.target.value)] }) });
+  const colored = toggle("look-bubbles", t("look.bubbles"), t("look.bubblesHint"), L.bubbles !== "plain", (on) => look({ bubbles: on ? "colored" : "plain" }));
+  return [
+    h("header", { class: "bar" }, back({ name: "security" }), h("h1", {}, t("appearance.title"))),
+    preview,
+    themeCards(),
+    h("section", { class: "card" }, h("p", { class: "label" }, t("look.accent")), accents, colored),
+    h("section", { class: "card" }, h("p", { class: "label" }, t("look.wall")), walls),
+    h("section", { class: "card" }, h("p", { class: "label" }, t("look.text")),
+      h("div", { class: "text-size" }, h("span", { style: "font-size:.8rem" }, "A"), size, h("span", { style: "font-size:1.3rem" }, "A"))),
+  ];
+}
+
+function themeCards() {
+  const T = window.echoTheme;
   const { theme, mode } = T.get();
   const choose = (next) => { T.set(next, T.get().mode); render(); };
   const cards = h("div", { class: "theme-cards", role: "radiogroup", "aria-label": t("appearance.theme") }, T.THEMES.map((name) => {
@@ -2224,7 +2269,6 @@ function appearanceCard() {
     h("button", { type: "button", role: "radio", "aria-checked": md === mode ? "true" : "false", class: md === mode ? "on" : "", onclick: () => { T.set(T.get().theme, md); render(); } },
       icon(md === "system" ? "monitor" : md === "light" ? "sun" : "moon"), t(`appearance.${md}`))));
   return h("section", { class: "card" },
-    h("p", { class: "section-title" }, t("appearance.title")),
     h("p", { class: "label" }, t("appearance.theme")), cards,
     h("p", { class: "label" }, t("appearance.mode")), seg);
 }

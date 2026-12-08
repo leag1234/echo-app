@@ -318,5 +318,130 @@
   --bubble-mine: #1B4A5A; --on-bubble-mine: #D7EEF8; --bubble-mine-meta: #A2C6D5; --tick-read: #FFE07A;
 }
 
+/* Accent colour chosen in Appearance: every theme, over the Prairie hues. */
+:root[data-accent="bleuet"][data-scheme="light"], :root[data-accent="bleuet"][data-scheme="light"] [data-hue] {
+  --primary: #3E5AA8; --on-primary: #FFFFFF; --focus: #3E5AA8;
+  --primary-soft: #DCE3FF; --on-primary-soft: #0E1B42;
+  --bubble-mine: #DCE3FF; --on-bubble-mine: #0E1B42; --bubble-mine-meta: #4A5785; --tick-read: #3E5AA8;
+}
+:root[data-accent="bleuet"][data-scheme="dark"], :root[data-accent="bleuet"][data-scheme="dark"] [data-hue] {
+  --primary: #B3C5FF; --on-primary: #0F2A6B; --focus: #B3C5FF;
+  --primary-soft: #2B3F7A; --on-primary-soft: #DCE3FF;
+  --bubble-mine: #2B3F7A; --on-bubble-mine: #DCE3FF; --bubble-mine-meta: #AEBCEB; --tick-read: #FFE07A;
+}
+:root[data-accent="ocean"][data-scheme="light"], :root[data-accent="ocean"][data-scheme="light"] [data-hue] {
+  --primary: #0B6A9E; --on-primary: #FFFFFF; --focus: #0B6A9E;
+  --primary-soft: #D3ECFA; --on-primary-soft: #062E45;
+  --bubble-mine: #D3ECFA; --on-bubble-mine: #062E45; --bubble-mine-meta: #2F5D78; --tick-read: #0B6A9E;
+}
+:root[data-accent="ocean"][data-scheme="dark"], :root[data-accent="ocean"][data-scheme="dark"] [data-hue] {
+  --primary: #8FD0F5; --on-primary: #063049; --focus: #8FD0F5;
+  --primary-soft: #124B6E; --on-primary-soft: #D3ECFA;
+  --bubble-mine: #124B6E; --on-bubble-mine: #D3ECFA; --bubble-mine-meta: #A8CDE3; --tick-read: #FFE07A;
+}
+:root[data-accent="lagon"][data-scheme="light"], :root[data-accent="lagon"][data-scheme="light"] [data-hue] {
+  --primary: #0B6E63; --on-primary: #FFFFFF; --focus: #0B6E63;
+  --primary-soft: #CDEFE9; --on-primary-soft: #06322C;
+  --bubble-mine: #CDEFE9; --on-bubble-mine: #06322C; --bubble-mine-meta: #2E5E57; --tick-read: #0B6E63;
+}
+:root[data-accent="lagon"][data-scheme="dark"], :root[data-accent="lagon"][data-scheme="dark"] [data-hue] {
+  --primary: #7ED8CB; --on-primary: #053A33; --focus: #7ED8CB;
+  --primary-soft: #11504A; --on-primary-soft: #CDEFE9;
+  --bubble-mine: #11504A; --on-bubble-mine: #CDEFE9; --bubble-mine-meta: #A6D3CC; --tick-read: #FFE07A;
+}
+:root[data-accent="prairie"][data-scheme="light"], :root[data-accent="prairie"][data-scheme="light"] [data-hue] {
+  --primary: #2F6E24; --on-primary: #FFFFFF; --focus: #2F6E24;
+  --primary-soft: #DCF2C8; --on-primary-soft: #173A10;
+  --bubble-mine: #DCF2C8; --on-bubble-mine: #173A10; --bubble-mine-meta: #3B5E30; --tick-read: #2F6E24;
+}
+:root[data-accent="prairie"][data-scheme="dark"], :root[data-accent="prairie"][data-scheme="dark"] [data-hue] {
+  --primary: #A8DD8E; --on-primary: #173A10; --focus: #A8DD8E;
+  --primary-soft: #2C5422; --on-primary-soft: #DCF2C8;
+  --bubble-mine: #2C5422; --on-bubble-mine: #DCF2C8; --bubble-mine-meta: #B5D4A6; --tick-read: #FFE07A;
+}
+:root[data-accent="moutarde"][data-scheme="light"], :root[data-accent="moutarde"][data-scheme="light"] [data-hue] {
+  --primary: #7A5600; --on-primary: #FFFFFF; --focus: #7A5600;
+  --primary-soft: #F6E7BC; --on-primary-soft: #3D2C02;
+  --bubble-mine: #F6E7BC; --on-bubble-mine: #3D2C02; --bubble-mine-meta: #6A5320; --tick-read: #7A5600;
+}
+:root[data-accent="moutarde"][data-scheme="dark"], :root[data-accent="moutarde"][data-scheme="dark"] [data-hue] {
+  --primary: #F0C95C; --on-primary: #3D2C02; --focus: #F0C95C;
+  --primary-soft: #5A440E; --on-primary-soft: #F6E7BC;
+  --bubble-mine: #5A440E; --on-bubble-mine: #F6E7BC; --bubble-mine-meta: #E2CC8E; --tick-read: #B3E3FF;
+}
+:root[data-accent="abricot"][data-scheme="light"], :root[data-accent="abricot"][data-scheme="light"] [data-hue] {
+  --primary: #A2461A; --on-primary: #FFFFFF; --focus: #A2461A;
+  --primary-soft: #FBDDCB; --on-primary-soft: #47200A;
+  --bubble-mine: #FBDDCB; --on-bubble-mine: #47200A; --bubble-mine-meta: #7E4A30; --tick-read: #A2461A;
+}
+:root[data-accent="abricot"][data-scheme="dark"], :root[data-accent="abricot"][data-scheme="dark"] [data-hue] {
+  --primary: #FFB38A; --on-primary: #47200A; --focus: #FFB38A;
+  --primary-soft: #6A3416; --on-primary-soft: #FBDDCB;
+  --bubble-mine: #6A3416; --on-bubble-mine: #FBDDCB; --bubble-mine-meta: #EDBFA5; --tick-read: #FFE07A;
+}
+:root[data-accent="coquelicot"][data-scheme="light"], :root[data-accent="coquelicot"][data-scheme="light"] [data-hue] {
+  --primary: #B0322A; --on-primary: #FFFFFF; --focus: #B0322A;
+  --primary-soft: #FAD5D1; --on-primary-soft: #4A1210;
+  --bubble-mine: #FAD5D1; --on-bubble-mine: #4A1210; --bubble-mine-meta: #8A3A33; --tick-read: #B0322A;
+}
+:root[data-accent="coquelicot"][data-scheme="dark"], :root[data-accent="coquelicot"][data-scheme="dark"] [data-hue] {
+  --primary: #FFA59C; --on-primary: #4A1210; --focus: #FFA59C;
+  --primary-soft: #6E2520; --on-primary-soft: #FAD5D1;
+  --bubble-mine: #6E2520; --on-bubble-mine: #FAD5D1; --bubble-mine-meta: #EDB2AB; --tick-read: #FFE07A;
+}
+:root[data-accent="framboise"][data-scheme="light"], :root[data-accent="framboise"][data-scheme="light"] [data-hue] {
+  --primary: #A32A5E; --on-primary: #FFFFFF; --focus: #A32A5E;
+  --primary-soft: #F8D3E2; --on-primary-soft: #45102A;
+  --bubble-mine: #F8D3E2; --on-bubble-mine: #45102A; --bubble-mine-meta: #7E3A58; --tick-read: #A32A5E;
+}
+:root[data-accent="framboise"][data-scheme="dark"], :root[data-accent="framboise"][data-scheme="dark"] [data-hue] {
+  --primary: #F7A0C4; --on-primary: #45102A; --focus: #F7A0C4;
+  --primary-soft: #64203F; --on-primary-soft: #F8D3E2;
+  --bubble-mine: #64203F; --on-bubble-mine: #F8D3E2; --bubble-mine-meta: #E6B0C6; --tick-read: #FFE07A;
+}
+:root[data-accent="lavande"][data-scheme="light"], :root[data-accent="lavande"][data-scheme="light"] [data-hue] {
+  --primary: #6446B0; --on-primary: #FFFFFF; --focus: #6446B0;
+  --primary-soft: #E5DCFA; --on-primary-soft: #2A1A50;
+  --bubble-mine: #E5DCFA; --on-bubble-mine: #2A1A50; --bubble-mine-meta: #5A4A86; --tick-read: #6446B0;
+}
+:root[data-accent="lavande"][data-scheme="dark"], :root[data-accent="lavande"][data-scheme="dark"] [data-hue] {
+  --primary: #C9B5FF; --on-primary: #2A1A50; --focus: #C9B5FF;
+  --primary-soft: #43327A; --on-primary-soft: #E5DCFA;
+  --bubble-mine: #43327A; --on-bubble-mine: #E5DCFA; --bubble-mine-meta: #C7BAEA; --tick-read: #FFE07A;
+}
+:root[data-accent="ardoise"][data-scheme="light"], :root[data-accent="ardoise"][data-scheme="light"] [data-hue] {
+  --primary: #4A5562; --on-primary: #FFFFFF; --focus: #4A5562;
+  --primary-soft: #E1E5EA; --on-primary-soft: #1D232A;
+  --bubble-mine: #E1E5EA; --on-bubble-mine: #1D232A; --bubble-mine-meta: #4A5562; --tick-read: #4A5562;
+}
+:root[data-accent="ardoise"][data-scheme="dark"], :root[data-accent="ardoise"][data-scheme="dark"] [data-hue] {
+  --primary: #C3CCD7; --on-primary: #1D232A; --focus: #C3CCD7;
+  --primary-soft: #39424D; --on-primary-soft: #E1E5EA;
+  --bubble-mine: #39424D; --on-bubble-mine: #E1E5EA; --bubble-mine-meta: #BAC3CE; --tick-read: #FFE07A;
+}
+
+/* Discreet bubbles ("coloured bubbles" off): my messages on a neutral surface. */
+:root[data-bubbles="plain"], :root[data-bubbles="plain"] [data-hue] {
+  --bubble-mine: var(--surface-3); --on-bubble-mine: var(--text); --bubble-mine-meta: var(--text-muted); --tick-read: var(--primary);
+}
+
+/* Chat wallpapers: gradient (--wall-bg) under the doodles (--wall-ink through img/doodles.svg). */
+:root[data-wall="prairie"][data-scheme="light"], :root[data-scheme="light"] [data-wall-preview="prairie"] { --wall-bg: radial-gradient(circle at 0% 0%, #D7E8A2, transparent 70%), radial-gradient(circle at 100% 0%, #A5D29A, transparent 70%), radial-gradient(circle at 100% 100%, #72B996, transparent 70%), radial-gradient(circle at 0% 100%, #C8DF92, transparent 70%), #D7E8A2; --wall-ink: #4E7A3A; --wall-ink-opacity: .3; }
+:root[data-wall="prairie"][data-scheme="dark"], :root[data-scheme="dark"] [data-wall-preview="prairie"] { --wall-bg: radial-gradient(circle at 0% 0%, #D7E8A22E, transparent 70%), radial-gradient(circle at 100% 0%, #A5D29A2E, transparent 70%), radial-gradient(circle at 100% 100%, #72B9962E, transparent 70%), radial-gradient(circle at 0% 100%, #C8DF922E, transparent 70%), #0C0D0C; --wall-ink: radial-gradient(circle at 0% 0%, #D7E8A2, transparent 70%), radial-gradient(circle at 100% 0%, #A5D29A, transparent 70%), radial-gradient(circle at 100% 100%, #72B996, transparent 70%), radial-gradient(circle at 0% 100%, #C8DF92, transparent 70%), #A5D29A; --wall-ink-opacity: .7; }
+:root[data-wall="lagon"][data-scheme="light"], :root[data-scheme="light"] [data-wall-preview="lagon"] { --wall-bg: radial-gradient(circle at 0% 0%, #B4EDE4, transparent 70%), radial-gradient(circle at 100% 0%, #8CCFE6, transparent 70%), radial-gradient(circle at 100% 100%, #B8E7CB, transparent 70%), radial-gradient(circle at 0% 100%, #86D3C6, transparent 70%), #B4EDE4; --wall-ink: #2C7A72; --wall-ink-opacity: .3; }
+:root[data-wall="lagon"][data-scheme="dark"], :root[data-scheme="dark"] [data-wall-preview="lagon"] { --wall-bg: radial-gradient(circle at 0% 0%, #B4EDE42E, transparent 70%), radial-gradient(circle at 100% 0%, #8CCFE62E, transparent 70%), radial-gradient(circle at 100% 100%, #B8E7CB2E, transparent 70%), radial-gradient(circle at 0% 100%, #86D3C62E, transparent 70%), #0C0D0C; --wall-ink: radial-gradient(circle at 0% 0%, #B4EDE4, transparent 70%), radial-gradient(circle at 100% 0%, #8CCFE6, transparent 70%), radial-gradient(circle at 100% 100%, #B8E7CB, transparent 70%), radial-gradient(circle at 0% 100%, #86D3C6, transparent 70%), #8CCFE6; --wall-ink-opacity: .7; }
+:root[data-wall="abricot"][data-scheme="light"], :root[data-scheme="light"] [data-wall-preview="abricot"] { --wall-bg: radial-gradient(circle at 0% 0%, #FFD8B8, transparent 70%), radial-gradient(circle at 100% 0%, #FFB9A2, transparent 70%), radial-gradient(circle at 100% 100%, #FFE4A8, transparent 70%), radial-gradient(circle at 0% 100%, #F7AFAE, transparent 70%), #FFD8B8; --wall-ink: #A2512E; --wall-ink-opacity: .3; }
+:root[data-wall="abricot"][data-scheme="dark"], :root[data-scheme="dark"] [data-wall-preview="abricot"] { --wall-bg: radial-gradient(circle at 0% 0%, #FFD8B82E, transparent 70%), radial-gradient(circle at 100% 0%, #FFB9A22E, transparent 70%), radial-gradient(circle at 100% 100%, #FFE4A82E, transparent 70%), radial-gradient(circle at 0% 100%, #F7AFAE2E, transparent 70%), #0C0D0C; --wall-ink: radial-gradient(circle at 0% 0%, #FFD8B8, transparent 70%), radial-gradient(circle at 100% 0%, #FFB9A2, transparent 70%), radial-gradient(circle at 100% 100%, #FFE4A8, transparent 70%), radial-gradient(circle at 0% 100%, #F7AFAE, transparent 70%), #FFB9A2; --wall-ink-opacity: .7; }
+:root[data-wall="lavande"][data-scheme="light"], :root[data-scheme="light"] [data-wall-preview="lavande"] { --wall-bg: radial-gradient(circle at 0% 0%, #DCCCFF, transparent 70%), radial-gradient(circle at 100% 0%, #BDB6F6, transparent 70%), radial-gradient(circle at 100% 100%, #F3CAE9, transparent 70%), radial-gradient(circle at 0% 100%, #C9D6FF, transparent 70%), #DCCCFF; --wall-ink: #6450AE; --wall-ink-opacity: .3; }
+:root[data-wall="lavande"][data-scheme="dark"], :root[data-scheme="dark"] [data-wall-preview="lavande"] { --wall-bg: radial-gradient(circle at 0% 0%, #DCCCFF2E, transparent 70%), radial-gradient(circle at 100% 0%, #BDB6F62E, transparent 70%), radial-gradient(circle at 100% 100%, #F3CAE92E, transparent 70%), radial-gradient(circle at 0% 100%, #C9D6FF2E, transparent 70%), #0C0D0C; --wall-ink: radial-gradient(circle at 0% 0%, #DCCCFF, transparent 70%), radial-gradient(circle at 100% 0%, #BDB6F6, transparent 70%), radial-gradient(circle at 100% 100%, #F3CAE9, transparent 70%), radial-gradient(circle at 0% 100%, #C9D6FF, transparent 70%), #BDB6F6; --wall-ink-opacity: .7; }
+:root[data-wall="aube"][data-scheme="light"], :root[data-scheme="light"] [data-wall-preview="aube"] { --wall-bg: radial-gradient(circle at 0% 0%, #FFCCDA, transparent 70%), radial-gradient(circle at 100% 0%, #CAD6FF, transparent 70%), radial-gradient(circle at 100% 100%, #FFE7C8, transparent 70%), radial-gradient(circle at 0% 100%, #E4CBFF, transparent 70%), #FFCCDA; --wall-ink: #8A5A86; --wall-ink-opacity: .3; }
+:root[data-wall="aube"][data-scheme="dark"], :root[data-scheme="dark"] [data-wall-preview="aube"] { --wall-bg: radial-gradient(circle at 0% 0%, #FFCCDA2E, transparent 70%), radial-gradient(circle at 100% 0%, #CAD6FF2E, transparent 70%), radial-gradient(circle at 100% 100%, #FFE7C82E, transparent 70%), radial-gradient(circle at 0% 100%, #E4CBFF2E, transparent 70%), #0C0D0C; --wall-ink: radial-gradient(circle at 0% 0%, #FFCCDA, transparent 70%), radial-gradient(circle at 100% 0%, #CAD6FF, transparent 70%), radial-gradient(circle at 100% 100%, #FFE7C8, transparent 70%), radial-gradient(circle at 0% 100%, #E4CBFF, transparent 70%), #CAD6FF; --wall-ink-opacity: .7; }
+:root[data-wall="ocean"][data-scheme="light"], :root[data-scheme="light"] [data-wall-preview="ocean"] { --wall-bg: radial-gradient(circle at 0% 0%, #A6CCF3, transparent 70%), radial-gradient(circle at 100% 0%, #86AFEA, transparent 70%), radial-gradient(circle at 100% 100%, #ADE0EC, transparent 70%), radial-gradient(circle at 0% 100%, #96BDDB, transparent 70%), #A6CCF3; --wall-ink: #2F5F96; --wall-ink-opacity: .3; }
+:root[data-wall="ocean"][data-scheme="dark"], :root[data-scheme="dark"] [data-wall-preview="ocean"] { --wall-bg: radial-gradient(circle at 0% 0%, #A6CCF32E, transparent 70%), radial-gradient(circle at 100% 0%, #86AFEA2E, transparent 70%), radial-gradient(circle at 100% 100%, #ADE0EC2E, transparent 70%), radial-gradient(circle at 0% 100%, #96BDDB2E, transparent 70%), #0C0D0C; --wall-ink: radial-gradient(circle at 0% 0%, #A6CCF3, transparent 70%), radial-gradient(circle at 100% 0%, #86AFEA, transparent 70%), radial-gradient(circle at 100% 100%, #ADE0EC, transparent 70%), radial-gradient(circle at 0% 100%, #96BDDB, transparent 70%), #86AFEA; --wall-ink-opacity: .7; }
+:root[data-wall="sable"][data-scheme="light"], :root[data-scheme="light"] [data-wall-preview="sable"] { --wall-bg: radial-gradient(circle at 0% 0%, #F0DFBD, transparent 70%), radial-gradient(circle at 100% 0%, #E3CCA6, transparent 70%), radial-gradient(circle at 100% 100%, #F6EAD0, transparent 70%), radial-gradient(circle at 0% 100%, #DCC6A4, transparent 70%), #F0DFBD; --wall-ink: #8B6B3E; --wall-ink-opacity: .3; }
+:root[data-wall="sable"][data-scheme="dark"], :root[data-scheme="dark"] [data-wall-preview="sable"] { --wall-bg: radial-gradient(circle at 0% 0%, #F0DFBD2E, transparent 70%), radial-gradient(circle at 100% 0%, #E3CCA62E, transparent 70%), radial-gradient(circle at 100% 100%, #F6EAD02E, transparent 70%), radial-gradient(circle at 0% 100%, #DCC6A42E, transparent 70%), #0C0D0C; --wall-ink: radial-gradient(circle at 0% 0%, #F0DFBD, transparent 70%), radial-gradient(circle at 100% 0%, #E3CCA6, transparent 70%), radial-gradient(circle at 100% 100%, #F6EAD0, transparent 70%), radial-gradient(circle at 0% 100%, #DCC6A4, transparent 70%), #E3CCA6; --wall-ink-opacity: .7; }
+:root[data-wall="menthe"][data-scheme="light"], :root[data-scheme="light"] [data-wall-preview="menthe"] { --wall-bg: radial-gradient(circle at 0% 0%, #C9EED6, transparent 70%), radial-gradient(circle at 100% 0%, #A8DFC3, transparent 70%), radial-gradient(circle at 100% 100%, #E0F3CC, transparent 70%), radial-gradient(circle at 0% 100%, #BAE6DB, transparent 70%), #C9EED6; --wall-ink: #3E7F62; --wall-ink-opacity: .3; }
+:root[data-wall="menthe"][data-scheme="dark"], :root[data-scheme="dark"] [data-wall-preview="menthe"] { --wall-bg: radial-gradient(circle at 0% 0%, #C9EED62E, transparent 70%), radial-gradient(circle at 100% 0%, #A8DFC32E, transparent 70%), radial-gradient(circle at 100% 100%, #E0F3CC2E, transparent 70%), radial-gradient(circle at 0% 100%, #BAE6DB2E, transparent 70%), #0C0D0C; --wall-ink: radial-gradient(circle at 0% 0%, #C9EED6, transparent 70%), radial-gradient(circle at 100% 0%, #A8DFC3, transparent 70%), radial-gradient(circle at 100% 100%, #E0F3CC, transparent 70%), radial-gradient(circle at 0% 100%, #BAE6DB, transparent 70%), #A8DFC3; --wall-ink-opacity: .7; }
+
 :root.scheme-light { color-scheme: light; }
 :root.scheme-dark { color-scheme: dark; }

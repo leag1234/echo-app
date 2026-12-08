@@ -593,3 +593,37 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 .card.person .actions { width: 100%; }
 .card.write .or { text-align: center; color: var(--text-muted); margin: 0; }
 .card.write button.link { align-self: center; }
+
+/* --- chat wallpaper (Appearance) ------------------------------------------------------------- */
+/* Behind the conversation: the gradient, then the doodles, coloured through img/doodles.svg as a mask. */
+:root[data-wall] .wall { position: relative; isolation: isolate; }
+:root[data-wall] .wall::before, :root[data-wall] .wall::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+:root[data-wall] .wall::before { background: var(--wall-bg); }
+:root[data-wall] .wall::after {
+  background: var(--wall-ink); opacity: var(--wall-ink-opacity);
+  -webkit-mask: url("img/doodles.svg") 0 0 / 420px repeat; mask: url("img/doodles.svg") 0 0 / 420px repeat;
+}
+/* What sits right on the wallpaper gets a ground of its own. */
+:root[data-wall] .wall > .bar { background: var(--bar); margin: calc(-1 * var(--space-3)) calc(-1 * var(--gutter)) 0; padding: var(--space-3) var(--gutter) var(--space-2); }
+:root[data-wall] .wall .system:not(.bot-note) { background: color-mix(in srgb, var(--bg) 86%, transparent); border-radius: var(--radius-s); }
+:root[data-wall] .wall .composer, :root[data-wall] .wall .cmd-chips { position: relative; }
+
+/* --- Appearance screen ------------------------------------------------------------------------ */
+.look-preview { border-radius: var(--radius-l); overflow: hidden; height: 13.5rem; padding: var(--space-3) var(--space-3); margin: 0; }
+.look-preview .messages { margin: 0; padding: 0; height: 100%; justify-content: center; overflow: hidden; min-height: 0; }
+.accent-dots { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.accent-dot { width: 2.25rem; height: 2.25rem; min-height: 0; border-radius: 50%; padding: 0; border: 0; display: grid; place-items: center; background: var(--dot); }
+.accent-dot::after { content: ""; width: .8rem; height: .8rem; border-radius: 50%; background: rgb(255 255 255 / .85); }
+.accent-dot[aria-checked="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--dot); }
+.accent-dot.auto { background: conic-gradient(#3E5AA8, #0B6E63, #2F6E24, #7A5600, #B0322A, #A32A5E, #6446B0, #3E5AA8); }
+.wall-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); gap: var(--space-2); }
+.wall-pick { aspect-ratio: 3 / 4; min-height: 0; border-radius: var(--radius-m); border: 2px solid transparent; padding: 0; position: relative; overflow: hidden; background: var(--surface-2); }
+.wall-pick[aria-checked="true"] { border-color: var(--primary); }
+.wall-pick .wall-swatch { position: absolute; inset: 0; isolation: isolate; }
+.wall-swatch::before, .wall-swatch::after { content: ""; position: absolute; inset: 0; z-index: -1; }
+[data-wall-preview="none"] { --wall-bg: var(--bg); --wall-ink-opacity: 0; }
+.wall-swatch::before { background: var(--wall-bg, var(--bg)); }
+.wall-swatch::after { background: var(--wall-ink, transparent); opacity: var(--wall-ink-opacity, 0); -webkit-mask: url("img/doodles.svg") 0 0 / 260px repeat; mask: url("img/doodles.svg") 0 0 / 260px repeat; }
+.wall-pick span:last-child { position: absolute; left: 6px; bottom: 6px; font-size: var(--fs-meta); font-weight: 600; padding: 1px 7px; border-radius: 8px; background: rgb(0 0 0 / .5); color: #fff; }
+.text-size { display: flex; align-items: center; gap: var(--space-3); }
+.text-size input { flex: 1; accent-color: var(--primary); }
