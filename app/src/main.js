@@ -42,13 +42,17 @@ const canShare = typeof navigator.share === "function";
 // The Echo Android app, and the website it comes from (links opened outside the app point there).
 const inApp = window.OC_APP === "android";
 const androidBrowser = /Android/.test(navigator.userAgent) && !inApp;
-const ECHO_WEB = "https://leag1234.github.io/echo-app/app/";
+const ECHO_WEB = "https://elixirecho.org/app/";
+// Where Echo was before (December 2026): links made there still work, and a browser that holds its data
+// there hands it over to the app on that same address (a browser's data stays with the site's address).
+const OLD_WEB = "https://leag1234.github.io/echo-app/app/";
+const onOldWeb = location.href.startsWith(OLD_WEB);
 const APP_PACKAGE = "io.github.leag1234.echo";
 const APK_URL = new URL("../echo.apk", ECHO_WEB).href;
 const STORE_LISTED = false; // the store button appears once the app is in a store (App Lounge, F-Droid)
 // Opens the app. With fallback: the APK when the app is not installed (only on a tap: without one,
 // Android does not open the app and the browser would start downloading instead).
-const appIntent = (query = "", fallback = false) => `intent://leag1234.github.io/echo-app/app/${query}#Intent;scheme=https;package=${APP_PACKAGE};${fallback ? `S.browser_fallback_url=${encodeURIComponent(APK_URL)};` : ""}end`;
+const appIntent = (query = "", fallback = false) => `intent://elixirecho.org/app/${query}${query && onOldWeb ? "&from=old" : ""}#Intent;scheme=https;package=${APP_PACKAGE};${fallback ? `S.browser_fallback_url=${encodeURIComponent(APK_URL)};` : ""}end`;
 const mobile = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || isIOS;
 // Some browsers announce the contact picker but cannot open it (the /e/OS browser: "Unable to open a
 // contact selector"): after such a failure, remembered on this device, the button is no longer shown.
@@ -1944,10 +1948,11 @@ function renderWall() {
 
 // In the app: take the conversations from the browser of this phone (a device link, without QR code:
 // the offer goes to the browser directly).
-async function startHandoff() {
+async function startHandoff(from) {
   const { fragment, id } = await client.startLink(t("handoff.appLabel"));
-  go({ name: "handoff", id });
-  window.EchoAndroid?.openInBrowser(`${ECHO_WEB}#l=${fragment}&h=1`);
+  const web = from === "old" ? OLD_WEB : ECHO_WEB;
+  go({ name: "handoff", id, web });
+  window.EchoAndroid?.openInBrowser(`${web}#l=${fragment}&h=1`);
 }
 function renderHandoff() {
   const link = client.links.find((l) => l.id === view.id);
@@ -1960,7 +1965,7 @@ function renderHandoff() {
         done ? t("handoff.done") : link.status === "active" ? t("handoff.receiving") : t("handoff.waiting")),
       done
         ? h("button", { class: "primary big", onclick: () => go({ name: "home" }) }, t("handoff.see"))
-        : h("button", { class: "text", onclick: () => window.EchoAndroid?.openInBrowser(`${ECHO_WEB}#l=${link.offer}&h=1`) }, t("handoff.reopen"))),
+        : h("button", { class: "text", onclick: () => window.EchoAndroid?.openInBrowser(`${view.web || ECHO_WEB}#l=${link.offer}&h=1`) }, t("handoff.reopen"))),
   ];
 }
 
@@ -2555,9 +2560,10 @@ async function start() {
   await loadBook();
   // In the app, "#handoff": opened from the browser's "I installed the app" button.
   const handoffAsked = () => {
-    if (!inApp || location.hash !== "#handoff") return false;
+    const m = inApp && location.hash.match(/^#handoff(?:=(old))?$/);
+    if (!m) return false;
     history.replaceState(null, "", location.pathname);
-    startHandoff();
+    startHandoff(m[1]);
     return true;
   };
   window.addEventListener("hashchange", () => { if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
