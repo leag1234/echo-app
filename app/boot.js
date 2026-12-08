@@ -252,6 +252,13 @@ async function bootAndroid() {
     for (const w of pushWaiters.splice(0)) w({ type, value });
     window.dispatchEvent(new CustomEvent("echo-push", { detail: { type, value } }));
   };
+  // Updates of the APK (Updater.java): info now, events when a check finds one or an install fails.
+  window.EchoUpdateEvent = (type, value) => window.dispatchEvent(new CustomEvent("echo-update", { detail: { type, value } }));
+  window.EchoUpdate = {
+    info: () => JSON.parse(A.updateInfo()),
+    check: async () => JSON.parse(await call("updateCheck")),
+    install: () => call("updateInstall"),
+  };
   window.EchoPush = {
     distributors: () => JSON.parse(A.pushDistributors()),
     state: () => JSON.parse(A.pushState()),

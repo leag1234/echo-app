@@ -1055,6 +1055,7 @@ function renderHome() {
       client.tor ? h("span", { class: "tor-badge t-label", title: t("tor.badgeTitle") }, icon("shield"), "Tor") : null,
       canScan() ? h("button", { class: "icon-btn", "aria-label": t("scan.title"), title: t("scan.title"), onclick: () => go({ name: "scan" }) }, icon("qr-code")) : null,
       h("button", { class: "icon-btn", "aria-label": t("home.newGroup"), title: t("home.newGroup"), onclick: () => go({ name: "newgroup" }) }, icon("users"))),
+    updateBanner(),
     !empty && notifSuggestion(),
     empty
       ? h("section", { class: "empty-state" },
@@ -2077,6 +2078,7 @@ function renderSecurity() {
     profileCard(),
     installCard(),
     appearanceCard(),
+    versionCard(),
     prefsCard(),
     ringtoneCard(),
     torCard(),
@@ -2348,7 +2350,49 @@ async function enableUnifiedPush() {
     }
   } catch (e) { console.warn("unifiedpush", e); ui.pushState = "failed"; }
 }
+// Android app: a newer APK on the website (checked by the app at start), installed on request.
+let update = null; // { info, state: "idle" | "busy" | "allow" | "failed", error }
+function updateInfo() {
+  if (!inApp || !window.EchoUpdate) return null;
+  if (!update) { try { update = { info: window.EchoUpdate.info(), state: "idle" }; } catch { update = { info: {}, state: "idle" }; } }
+  return update;
+}
+async function installUpdate() {
+  update.state = "busy";
+  render();
+  const r = await window.EchoUpdate.install();
+  update.state = r === "ok" ? "idle" : r === "permission" ? "allow" : "failed";
+  update.error = r;
+  render();
+}
+// Settings (app): the installed version, and a check on request.
+function versionCard() {
+  const u = updateInfo();
+  if (!u) return null;
+  const note = u.info.latest ? t("update.version", { v: u.info.latest.versionName }) : u.checked ? t("update.upToDate") : null;
+  return h("section", { class: "card" },
+    h("p", { class: "section-title" }, t("update.title")),
+    h("p", { class: "hint" }, t("update.current", { v: u.info.currentName || "?" })),
+    note ? h("p", {}, note) : null,
+    u.info.latest
+      ? h("button", { class: "primary", disabled: u.state === "busy", onclick: installUpdate }, u.state === "busy" ? t("update.downloading") : t("update.install"))
+      : h("button", { onclick: async (e) => { e.target.disabled = true; e.target.textContent = t("update.checking"); update = { info: await window.EchoUpdate.check(), state: "idle", checked: true }; render(); } }, t("update.check")));
+}
+function updateBanner() {
+  const u = updateInfo();
+  if (!u?.info?.latest) return null;
+  return h("section", { class: "tip" },
+    h("span", { class: "tip-icon" }, icon("rotate-ccw")),
+    h("span", { class: "tip-text" }, h("span", { class: "t-title-s" }, t("update.available")),
+      h("span", { class: "t-body-s" }, u.state === "allow" ? t("update.allow") : u.state === "failed" ? t("update.failed", { error: u.error || "" }) : t("update.version", { v: u.info.latest.versionName }))),
+    h("div", { class: "actions" },
+      h("button", { class: "primary", disabled: u.state === "busy", onclick: installUpdate }, u.state === "busy" ? t("update.downloading") : t("update.install"))));
+}
 if (inApp) {
+  window.addEventListener("echo-update", (e) => {
+    try { update = { info: window.EchoUpdate.info(), state: e.detail.type === "failed" ? "failed" : "idle", error: e.detail.type === "failed" ? e.detail.value : null }; } catch {}
+    render();
+  });
   // A new address from the distributor (it may change), or the registration ended there.
   window.addEventListener("echo-push", (e) => {
     if (!client?.prefs?.notify) return;
