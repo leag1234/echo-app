@@ -568,3 +568,28 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 .boot .app-logo { width: 3.5rem; height: 3.5rem; }
 .pq-line { color: var(--text-muted); margin: 0 0 var(--space-3); display: flex; align-items: center; }
 .welcome-card { hyphens: manual; }
+
+/* --- contacts -------------------------------------------------------------------------------- */
+/* Fixed at the bottom of the screen; in the wide layout, at the bottom of the chat list. */
+.tabbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: grid; grid-template-columns: 1fr 1fr;
+  padding: 0 max(0px, calc(50vw - 20rem)) env(safe-area-inset-bottom); background: var(--bar); border-top: 1px solid var(--line);
+}
+.view-home, .view-contacts { padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
+.pane-list .tabbar { position: sticky; margin: auto calc(-1 * var(--space-4)) 0; padding: 0; }
+.tabbar button {
+  display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 3.5rem; padding: var(--space-2) 0;
+  background: none; color: var(--text-muted); border-radius: 0; font-size: var(--fs-label); font-weight: 500;
+}
+.tabbar button[aria-current="page"] { color: var(--primary); font-weight: 700; }
+.pane-main .tabbar { display: none; }
+.view-home .fab, .view-contacts .fab { bottom: calc(4.25rem + env(safe-area-inset-bottom)); }
+.promise { display: flex; gap: var(--space-2); align-items: flex-start; background: var(--surface-2); border-radius: var(--radius-s); padding: var(--space-3); }
+.promise.small { font-size: var(--fs-body-s); line-height: var(--lh-body-s); background: none; padding: 0 0 var(--space-2); color: var(--text-muted); }
+.promise .i { flex: none; margin-top: 0.2em; }
+.contact-actions { margin-block: var(--space-2); }
+.contact-actions button { flex: 1; white-space: nowrap; font-size: var(--fs-body-s); }
+.card.person { align-items: center; text-align: center; }
+.card.person .actions { width: 100%; }
+.card.write .or { text-align: center; color: var(--text-muted); margin: 0; }
+.card.write button.link { align-self: center; }

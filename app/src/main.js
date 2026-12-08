@@ -246,7 +246,7 @@ function renderOnboarding() {
     if (!name) return;
     await client.setName(name, ui.avatarPick);
     client.store.persist();
-    go({ name: "home" });
+    go(contactsWay() && !client.prefs.contactsAsked ? { name: "contactsAsk" } : { name: "home" });
   } },
     h("label", { for: "name" }, t("welcome.nameLabel")),
     input,
@@ -1061,7 +1061,7 @@ function renderHome() {
           appLogo("empty-illu"),
           h("p", { class: "empty-title" }, t("home.emptyTitle")),
           h("p", { class: "hint" }, t("home.emptyHint")),
-          h("button", { class: "primary big", onclick: () => go({ name: "compose" }) }, t("home.writeSomeone")))
+          h("button", { class: "primary big", onclick: () => go(writeTarget()) }, t("home.writeSomeone")))
       : null,
     h("ul", { class: "list" },
       items.map((c) => {
@@ -1084,7 +1084,8 @@ function renderHome() {
           h("span", { class: "row-top" }, h("span", { class: "row-title" }, j.hello?.g ? j.hello.g.name : j.inviterName), h("span", { class: "row-time" }, fmtWhen(j.created))),
           h("span", { class: "row-sub" }, icon("clock", "inline"), t("home.waitingFor", { name: j.inviterName })))))),
     ),
-    empty ? null : h("button", { class: "fab", "aria-label": t("home.writeLabel"), onclick: () => go({ name: "compose" }) }, icon("pencil"), t("home.write")),
+    empty ? null : h("button", { class: "fab", "aria-label": t("home.writeLabel"), onclick: () => go(writeTarget()) }, icon("pencil"), t("home.write")),
+    tabBar(["contacts", "person", "write"].includes(view.name) ? "contacts" : "home"),
   ];
 }
 
@@ -1728,6 +1729,191 @@ function renderLinkConfirm() {
   ];
 }
 
+
+// --- address book: the person's contacts, on this device only ------------------------------------
+// Read once with their agreement ("Use my contacts") and kept in Echo's storage on this device, never
+// sent anywhere. The Android app re-reads them at start when already allowed (no question then).
+let book = []; // [{ name, tels, emails }], sorted by name
+const contactsWay = () => (inApp ? "app" : canPickApi && !pickerBroken() ? "picker" : mobile ? "none" : null);
+const usingContacts = () => client.prefs.contacts === "on";
+const writeTarget = () => (usingContacts() ? { name: "contacts" } : { name: "compose" });
+const telTail = (x) => String(x || "").replace(/\D/g, "").slice(-9);
+function cleanBook(list) {
+  const mailOk = (x) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x);
+  return (Array.isArray(list) ? list : []).slice(0, 20000).map((c) => ({
+    name: String(c?.name || "").trim().slice(0, 80),
+    tels: [...new Set((Array.isArray(c?.tels) ? c.tels : []).map((x) => String(x).replace(/[^\d+]/g, "")).filter((x) => x.length >= 6))].slice(0, 6),
+    emails: [...new Set((Array.isArray(c?.emails) ? c.emails : []).map((x) => String(x).trim().toLowerCase()).filter(mailOk))].slice(0, 6),
+  })).filter((c) => c.name && (c.tels.length || c.emails.length)).sort((a, b) => a.name.localeCompare(b.name, formatLocale()));
+}
+async function readContacts() {
+  if (inApp) return window.EchoContacts.all(); // null when refused
+  const res = await navigator.contacts.select(["name", "tel", "email"], { multiple: true });
+  return res.map((c) => ({ name: c.name?.[0], tels: c.tel, emails: c.email }));
+}
+async function useContacts() {
+  let list;
+  try { list = await readContacts(); } catch (e) { if (e?.name === "AbortError") return false; console.warn(e); list = null; }
+  if (!list) {
+    await client.setPrefs({ contacts: "off", contactsAsked: true });
+    notices.push(t("contacts.refused"));
+    return false;
+  }
+  book = cleanBook(list);
+  await client.store.set("addressBook", book);
+  await client.setPrefs({ contacts: "on", contactsAsked: true });
+  return true;
+}
+async function loadBook() {
+  try { book = cleanBook(await client.store.get("addressBook")); } catch { book = []; }
+  if (inApp && usingContacts() && window.EchoAndroid?.contactsAllowed?.()) {
+    window.EchoContacts.all().then(async (list) => {
+      if (!list) return;
+      book = cleanBook(list);
+      await client.store.set("addressBook", book);
+      if (["contacts", "home"].includes(view.name)) render();
+    });
+  }
+}
+
+function tabBar(current) {
+  const tab = (name, ic, label) => h("button", { type: "button", "aria-current": current === name ? "page" : null, onclick: () => go({ name }) }, icon(ic), h("span", {}, label));
+  return h("nav", { class: "tabbar", "aria-label": t("tabs.label") },
+    tab("home", "message-square", t("tabs.chats")), tab("contacts", "users", t("tabs.contacts")));
+}
+
+// Second welcome screen: use the contacts of this phone (or say simply why not).
+function renderContactsAsk() {
+  const way = contactsWay();
+  const skip = async () => { await client.setPrefs({ contacts: "off", contactsAsked: true }); go({ name: "home" }); };
+  const use = async (e) => {
+    e.target.disabled = true;
+    const ok = await useContacts();
+    go(ok ? { name: "contacts" } : { name: "home" });
+  };
+  if (way === "none") return [
+    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("contacts.unavailableTitle"))),
+    h("section", { class: "card" }, h("p", {}, t("contacts.unavailable")),
+      h("button", { class: "primary big", onclick: async () => { await client.setPrefs({ contactsAsked: true }); go({ name: "home" }); } }, t("contacts.understood"))),
+  ];
+  return [
+    h("header", { class: "hero" }, appLogo(),
+      h("h1", { class: "t-title-l" }, t("contacts.askTitle")),
+      h("p", { class: "lede" }, t("contacts.askText"))),
+    h("section", { class: "card" },
+      h("p", { class: "promise" }, icon("lock", "inline"), h("span", {}, t("contacts.promise"))),
+      h("button", { class: "primary big", onclick: use }, t("contacts.use")),
+      h("button", { class: "text", onclick: () => { view.skipping = true; render(); } }, t("contacts.skip"))),
+    view.skipping ? h("section", { class: "card", role: "alertdialog", "aria-labelledby": "skipt" },
+      h("p", { class: "row-title", id: "skipt" }, t("contacts.skipTitle")),
+      h("p", {}, t("contacts.skipText")),
+      h("div", { class: "actions stack" },
+        h("button", { class: "primary", onclick: use }, t("contacts.use")),
+        h("button", { onclick: skip }, t("contacts.skip")))) : null,
+  ];
+}
+
+// The Contacts tab: people already on Echo with you, invitations sent, then the address book.
+function renderContacts() {
+  const q = (view.q || "").trim().toLowerCase();
+  const has = (v) => !q || String(v || "").toLowerCase().includes(q);
+  const directs = client.convs.filter((c) => c.kind === "direct" && !c.removed);
+  const echoTels = new Set(directs.map((c) => telTail(c.contact?.tel)).filter(Boolean));
+  const echoMails = new Set(directs.map((c) => c.contact?.email?.toLowerCase()).filter(Boolean));
+  const onEcho = directs.filter((c) => has(convTitle(c))).sort((a, b) => convTitle(a).localeCompare(convTitle(b), formatLocale()));
+  const invited = client.invites.filter((i) => i.status === "pending" && i.kind !== "group" && has(i.label));
+  const others = book.filter((p) => !p.tels.some((x) => echoTels.has(telTail(x))) && !p.emails.some((x) => echoMails.has(x)))
+    .filter((p) => has(p.name) || (q && (p.tels.some((x) => x.includes(q.replace(/[^\d+]/g, "") || "~")) || p.emails.some(has))));
+  const MAX = 400;
+  const way = contactsWay();
+  const search = h("input", { id: "csearch", type: "search", autocomplete: "off", placeholder: t("contacts.search"), "aria-label": t("contacts.search"), value: view.q || "",
+    oninput: (e) => { view.q = e.target.value; render(); } });
+  const row = (title, sub, av, onclick, extra) => h("li", {}, h("button", { class: "row", onclick }, av,
+    h("span", { class: "row-main" }, h("span", { class: "row-top" }, h("span", { class: "row-title" }, title, extra || null)), sub ? h("span", { class: "row-sub" }, sub) : null)));
+  return [
+    h("header", { class: "bar home-bar" },
+      h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, client.me.avatar, { small: true })),
+      h("h1", { class: "t-title-l" }, t("contacts.title"))),
+    !usingContacts() && way && way !== "none" ? h("section", { class: "card" },
+      h("p", { class: "row-title" }, t("contacts.useCardTitle")), h("p", { class: "hint" }, t("contacts.useCardText")),
+      h("button", { class: "primary", onclick: async (e) => { e.target.disabled = true; await useContacts(); render(); } }, t("contacts.use"))) : null,
+    !usingContacts() && way === "none" ? h("p", { class: "hint" }, t("contacts.unavailable")) : null,
+    usingContacts() && book.length ? h("p", { class: "promise small" }, icon("lock", "inline"), h("span", {}, t("contacts.kept", { n: book.length }))) : null,
+    search,
+    h("div", { class: "actions contact-actions" },
+      canScan() ? h("button", { type: "button", onclick: () => go({ name: "scan" }) }, icon("qr-code", "inline"), t("contacts.scan")) : null,
+      h("button", { type: "button", onclick: () => go({ name: "compose" }) }, icon("user-plus", "inline"), t("contacts.new"))),
+    onEcho.length ? h("p", { class: "section-title" }, t("contacts.onEcho", { n: onEcho.length })) : null,
+    onEcho.length ? h("ul", { class: "list" }, onEcho.map((c) => {
+      const peer = c.people?.find((p) => !p.me);
+      return row(convTitle(c), null, avatar(convTitle(c), peer?.avatar, { verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }), () => go({ name: "chat", id: c.id }),
+        c.verified ? h("span", { class: "verified-tag", title: t("contacts.verified") }, icon("shield-check")) : null);
+    })) : null,
+    invited.length ? h("p", { class: "section-title" }, t("contacts.invited", { n: invited.length })) : null,
+    invited.length ? h("ul", { class: "list" }, invited.map((i) => row(i.label || t("default.invitation"), t("home.notOpened"), avatar(i.label, null, { pending: true }), () => go({ name: "pending", id: i.id })))) : null,
+    others.length ? h("p", { class: "section-title" }, t("contacts.notYet", { n: others.length })) : null,
+    others.length ? h("ul", { class: "list" }, others.slice(0, MAX).map((p) => row(p.name, p.tels[0] || p.emails[0], avatar(p.name, null), () => go({ name: "person", p })))) : null,
+    others.length > MAX ? h("p", { class: "hint" }, t("contacts.tooMany", { n: others.length - MAX })) : null,
+    q && !onEcho.length && !invited.length && !others.length ? h("p", { class: "hint" }, t("contacts.none")) : null,
+    tabBar("contacts"),
+  ];
+}
+
+// Someone from the address book who is not on Echo with you yet.
+function renderPerson() {
+  const p = view.p;
+  if (!p) return go({ name: "contacts" });
+  return [
+    h("header", { class: "bar" }, back({ name: "contacts", q: view.q }), h("h1", {}, p.name)),
+    h("section", { class: "card person" },
+      avatar(p.name, null, { big: true }),
+      h("p", { class: "row-title" }, p.name),
+      h("ul", { class: "plain" }, [...p.tels, ...p.emails].map((x) => h("li", { class: "hint" }, x))),
+      h("p", { class: "hint" }, t("contacts.notOnEcho", { name: p.name })),
+      h("div", { class: "actions stack" },
+        h("button", { class: "primary big", onclick: () => go({ name: "write", p }) }, t("contacts.writeTo", { name: p.name })),
+        canScan() ? h("button", { onclick: () => go({ name: "scan" }) }, icon("qr-code", "inline"), t("contacts.scanTheirs")) : null)),
+  ];
+}
+
+// First message to someone of the address book: written here, started by SMS or email (the text
+// message or email only carries a link; everything after stays in Echo).
+function renderWrite() {
+  const p = view.p;
+  if (!p) return go({ name: "contacts" });
+  const choose = (id, list) => (list.length > 1 ? h("select", { id }, list.map((x) => h("option", { value: x }, x))) : null);
+  const telSel = choose("wtel", p.tels), mailSel = choose("wmail", p.emails);
+  const text = h("textarea", { id: "wtext", rows: 4, maxlength: 2000, placeholder: t("write.placeholder"), "aria-label": t("write.placeholder") });
+  const start = async (how, e) => {
+    const msg = text.value.trim();
+    if (!msg) { text.focus(); return; }
+    e.target.disabled = true;
+    const contact = how === "sms" ? { name: p.name, tel: telSel?.value || p.tels[0] } : { name: p.name, email: mailSel?.value || p.emails[0] };
+    const r = await client.createInvite({ label: p.name, contact, text: msg });
+    if (!r) { e.target.disabled = false; return; }
+    const txt = inviteTexts(client.invites.find((i) => i.id === r.id));
+    const href = how === "sms"
+      ? `sms:${contact.tel}${isIOS ? "&" : "?"}body=${encodeURIComponent(txt.sms)}`
+      : `mailto:${encodeURIComponent(contact.email)}?subject=${encodeURIComponent(txt.subject)}&body=${encodeURIComponent(txt.mail)}`;
+    if (how === "sms") { try { await navigator.clipboard.writeText(txt.sms); } catch {} } // some SMS apps ignore the body
+    go({ name: "pending", id: r.id });
+    location.href = href;
+  };
+  const sms = p.tels.length ? h("button", { class: "primary big", onclick: (e) => start("sms", e) }, t("write.startSms")) : null;
+  const mail = p.emails.length ? h("button", { class: sms ? "link" : "primary big", onclick: (e) => start("email", e) }, t("write.startEmail")) : null;
+  return [
+    h("header", { class: "bar chat-bar" }, back({ name: "person", p }),
+      h("span", { class: "title-button static" }, avatar(p.name, null, { small: true }), h("span", { class: "tb-text" }, h("span", { class: "title" }, p.name)))),
+    h("section", { class: "card write" },
+      telSel ? [h("label", { for: "wtel" }, t("write.number")), telSel] : null,
+      text,
+      sms, sms && mail ? h("p", { class: "or" }, t("write.or")) : null,
+      mailSel ? [h("label", { for: "wmail" }, t("write.address")), mailSel] : null,
+      mail,
+      h("p", { class: "hint" }, t("write.hint"))),
+  ];
+}
+
 // --- Android: the browser hands over to the Echo app -----------------------------------------------
 // In an Android browser, once the person has written (a reply, an invitation): Echo continues in the
 // app only (contacts, reliable notifications). The conversations follow through a device link.
@@ -1783,11 +1969,11 @@ function renderFooter() {
 }
 
 const wide = matchMedia("(min-width: 900px)");
-const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify"];
+const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify", "contacts", "person", "write"];
 const VIEWS = {
   home: renderHome, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
-  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, botinfo: renderBotInfo, about: renderAbout,
+  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, contactsAsk: renderContactsAsk, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
 
 let lastViewKey = "";
@@ -1802,7 +1988,7 @@ function render() {
   // Keep what is being typed across re-renders triggered by incoming events (same screen only).
   const active = document.activeElement?.id;
   const values = {};
-  root.querySelectorAll("input[id]:not([type=checkbox]), textarea[id]").forEach((el) => { if (el.value) values[el.id] = el.value; });
+  root.querySelectorAll("input[id]:not([type=checkbox]), textarea[id], select[id]").forEach((el) => { if (el.value) values[el.id] = el.value; });
   const before = lastViewKey;
   const oldList = root.querySelector(".messages");
   ui.atBottom = !oldList || lastViewKey !== viewKey() || oldList.scrollHeight - oldList.scrollTop - oldList.clientHeight < 80;
@@ -2238,6 +2424,7 @@ async function start() {
   navigator.serviceWorker?.controller?.postMessage({ type: "notify-text", text: t("notify.newMessage") });
   if (client.prefs.notify && canNotify && Notification.permission === "granted") setTimeout(() => (client.tor ? disablePush() : enablePush()), 2000);
   try { botChecks = (await client.store.get("botChecks")) || {}; } catch {}
+  await loadBook();
   // In the app, "#handoff": opened from the browser's "I installed the app" button.
   const handoffAsked = () => {
     if (!inApp || location.hash !== "#handoff") return false;
