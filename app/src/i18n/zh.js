@@ -678,4 +678,5 @@ export default {
   "write.placeholder": "你的消息",
   "write.number": "号码",
   "write.address": "地址",
+  "system.peerReadsLater": "{name} 下次打开 Echo 时会读到你的消息。",
 };

@@ -679,4 +679,5 @@ export default {
   "write.placeholder": "Je bericht",
   "write.number": "Nummer",
   "write.address": "Adres",
+  "system.peerReadsLater": "{name} leest je berichten zodra Echo de volgende keer wordt geopend.",
 };

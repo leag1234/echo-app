@@ -52,8 +52,7 @@ class Relay {
     this.pool.status();
     let ws;
     try {
-      // Tests only (Deno): a relay URL may be routed through a local Tor forwarder.
-      ws = new WebSocket((typeof Deno !== "undefined" && globalThis.OC_RELAY_ROUTE?.[this.url]) || this.url);
+      ws = new WebSocket(testRoute(this.url) || this.url);
     } catch (e) {
       this.lastError = String(e);
       return this.retry();
@@ -121,6 +120,16 @@ class Relay {
   }
 }
 
+// Tests only: a relay URL routed elsewhere (the local test relay, a Tor forwarder). Set by test scripts
+// (Deno: OC_TEST_RELAY=ws://127.0.0.1:7777, or OC_RELAY_ROUTE) and by the dev test pages; the app never
+// sets it, so in use the relays are always the real ones.
+function testRoute(url) {
+  if (globalThis.OC_RELAY_ROUTE?.[url]) return globalThis.OC_RELAY_ROUTE[url];
+  let base = globalThis.OC_TEST_RELAY;
+  if (!base && typeof Deno !== "undefined") { try { base = Deno.env.get("OC_TEST_RELAY"); } catch {} }
+  return base && !url.endsWith(".onion") ? `${base}/${url.replace(/^wss?:\/\//, "")}` : null;
+}
+
 export class Pool {
   constructor(urls, { onEvent, onStatus, onEose } = {}) {
     this.relays = urls.map((u) => new Relay(u, this));
@@ -158,5 +167,17 @@ export class Pool {
   async publish(evt) {
     this.seen.add(evt.id); // do not echo our own events back to the app
     return Promise.all(this.relays.map((r) => r.publish(evt)));
+  }
+
+  // Resolves as soon as one relay took the event (the others keep going), or once all answered.
+  publishAny(evt) {
+    this.seen.add(evt.id);
+    const all = this.relays.map((r) => r.publish(evt));
+    return new Promise((resolve) => {
+      const got = [];
+      let left = all.length;
+      if (!left) resolve([]);
+      for (const p of all) p.then((r) => { got.push(r); left--; if (r.ok || !left) resolve(got.slice()); });
+    });
   }
 }

@@ -9,6 +9,11 @@
 //                                                                               checks leaf 0 key == f
 //  messages  <──> [h=conversation tag]  MLS PrivateMessage (X-Wing hybrid post-quantum ciphersuite)
 //
+// Zero wait (1:1, both sides recent): the hello also carries Alice's KeyPackage (key = fingerprint f).
+//  Bob: createGroup + add Alice + commit (Bob is leaf 0), in the conversation at once
+//                                          <── welcome back [h=tag(s,"join")]  seal(s,"join", {z, name, Welcome, Bob's key, sig})
+//  Alice, whenever she comes online: joinGroup (she is leaf 1); a second welcome back gets the refusal.
+//
 // Relays only ever see random-looking tags, throw-away signing keys and ciphertext.
 // The invite secret is single-use: a second join on the same link is refused and reported.
 // Groups: only the creator (leaf 0) commits, so there are never concurrent commits to reconcile.
@@ -75,7 +80,12 @@ const PQ_WELCOME_EXTRA = 6000; // GroupInfo (signed), group secrets for the newc
 const pqTreeFits = (bytes) => welcomeContentLen(bytes + PQ_WELCOME_EXTRA) <= PQ_MAX_CONTENT;
 // Requests answered in one commit: each Add carries a whole KeyPackage (~11 KB with ML-DSA).
 const PQ_MAX_ADDS_PER_COMMIT = 4;
-export const DEFAULT_RELAYS = ["wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom"];
+// Six independent relays (tested December 8, 2026: stored events read back by tag, 110 KB events,
+// ephemeral events delivered live, no account). With several, a relay that is down, or that blocks one
+// network (rate limits), does not stop anyone: a message is out as soon as one relay has it.
+const FIRST_RELAYS = ["wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom"];
+const ADDED_RELAYS = ["wss://relay.snort.social", "wss://relay.nostr.net", "wss://nostr.girino.org"];
+export const DEFAULT_RELAYS = [...FIRST_RELAYS, ...ADDED_RELAYS];
 // Tor mode: only these onion relays (reachable only through Tor; tested December 2026: they accept and
 // deliver stored and ephemeral events, no account or payment). An .onion address does not resolve
 // outside Tor, so in Tor mode nothing can go out over the ordinary internet by mistake.
@@ -199,7 +209,9 @@ async function linkCode(key) {
 const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
 const DEFAULT_HOSTS = DEFAULT_RELAYS.map(hostOf);
 const ONION_HOSTS = ONION_RELAYS.map(hostOf);
-const KNOWN_HOSTS = [...DEFAULT_HOSTS, ...ONION_HOSTS]; // order = bits of the link mask: append only
+// Order = bits of the one-byte relay mask in links: append only (8 at most). The relays added later come
+// after the onion ones, so older links keep their meaning; older apps ignore bits they do not know.
+const KNOWN_HOSTS = [...FIRST_RELAYS.map(hostOf), ...ONION_HOSTS, ...ADDED_RELAYS.map(hostOf)];
 const B64U16 = /^[A-Za-z0-9_-]{22}$/;
 export function validateInvite(inv) {
   if (!inv || typeof inv !== "object" || (inv.v !== 1 && inv.v !== 2) || !B64U16.test(inv.s) || !B64U16.test(inv.f) || !Array.isArray(inv.r))
@@ -547,6 +559,15 @@ export class Client {
     });
     this.pool.start();
     await this.resubscribe();
+    // Zero wait: a welcome back that no relay confirmed (the app was closed too soon) goes out again.
+    for (const j of this.joins.filter((j) => j.welcomeBack)) {
+      this.pool.publishAny(j.welcomeBack).then((acks) => this.enqueue(async () => {
+        if (!acks.some((a) => a.ok)) return;
+        j.publishedOn = acks.filter((a) => a.ok).map((a) => a.relay);
+        delete j.welcomeBack;
+        await this.save();
+      }));
+    }
     for (const c of this.convs) if (c.myIndex === 0 && c.requests?.length) this.scheduleFlush(c);
     // Key refresh once the backlog from the relays has been processed.
     this.maintenanceTimer = setTimeout(() => this.convs.forEach((c) => this.enqueue(() => this.maintainKeys(c))), 15000);
@@ -1398,6 +1419,8 @@ export class Client {
       filters.push({ kinds: [KIND], "#h": [i.joinTag], since: Math.floor(i.created / 1000) - 600 });
     for (const j of this.joins.filter((j) => j.status === "waiting"))
       filters.push({ kinds: [KIND], "#h": [j.welcomeTag, j.helloTag].filter(Boolean), since: Math.floor(j.created / 1000) - 30 * 86400 });
+    for (const j of this.joins.filter((j) => j.zw && j.status === "joined" && Date.now() - j.created < week))
+      filters.push({ kinds: [KIND], "#h": [j.welcomeTag], since: Math.floor(j.created / 1000) - 600 });
     for (const c of this.convs)
       filters.push({ kinds: [KIND, EPH_KIND], "#h": [c.tag, this.ctlTag(c)], since: Math.floor(c.created / 1000) - 3 * 86400 });
     for (const l of this.links)
@@ -1454,10 +1477,14 @@ export class Client {
     // This device's wake-up address (if notifications are on): the invitee's app wakes it once, when
     // joining, since the conversation can only start once this device's Echo has opened. Never in Tor mode.
     const w = !this.tor && this.pushTarget?.e ? this.pushTarget : undefined;
-    if (text || group || w) {
+    // Zero wait (1:1): the hello carries this invitation's KeyPackage, signed with its own key (the one
+    // whose fingerprint is in the link). The invitee then creates the conversation at once, without
+    // waiting for this device to come online; older invitees ignore it and send a join as before.
+    const k = kp ? b64(encode(mlsMessageEncoder, { keyPackage: kp.publicPackage, wireformat: wireformats.mls_key_package, version: protocolVersions.mls10 })) : undefined;
+    if (text || group || w || k) {
       // The first message travels sealed with the link secret: readable by whoever holds the link,
       // like the invitation itself, and by nobody else. The link stays short enough for an SMS.
-      const h = JSON.stringify({ n: this.me.name, a: cleanAvatar(this.me.avatar) || undefined, m: text ? { id: rec.outbox[0].id, text, ts: now } : null, g: group ? { name: group.name } : null, w });
+      const h = JSON.stringify({ n: this.me.name, a: cleanAvatar(this.me.avatar) || undefined, m: text ? { id: rec.outbox[0].id, text, ts: now } : null, g: group ? { name: group.name } : null, w, k });
       const sig = await this.signLabeled(this.cs(suite).impl, signKey, "hello", `${rec.helloTag}|${h}`);
       const evt = signEvent({ tags: [["h", rec.helloTag]], content: await seal(secret, "hello", { h, spk: b64(spk), sig }) });
       const acks = await this.pool.publish(evt);
@@ -1518,6 +1545,11 @@ export class Client {
       if (mismatch) throw new Error(this.t(mismatch === "needsTor" ? "error.inviteNeedsTor" : "error.inviteNeedsClearnet"));
       const relays = inv.r.map(urlOfHost);
       const helloTag = await rendezvousTag(secret, "hello");
+      const peekHello = this.peeks.get(helloTag)?.hello;
+      if (peekHello?.k && !inv.bot && !botSig) {
+        const zw = await this.startFromHello(inv, secret, suite, peekHello, relays, helloTag, reply);
+        if (zw) return zw;
+      }
       const join = {
         id: hex(rand(6)), created: Date.now(), status: "waiting", secret, inviterName: inv.n, fpr: inv.f, relays, bot: !!inv.bot, suite,
         welcomeTag: await rendezvousTag(secret, "welcome"), helloTag,
@@ -1573,7 +1605,7 @@ export class Client {
     // shows up later. Relies on clocks agreeing within a few seconds.
     if (evt.kind === EPH_KIND && Date.now() / 1000 - evt.created_at > (this.strictDeliveryMs ?? 20000) / 1000) { this.seen.add(evt.id); return; }
     const inv = this.invites.find((i) => i.joinTag === h);
-    const join = this.joins.find((j) => j.welcomeTag === h && j.status === "waiting");
+    const join = this.joins.find((j) => j.welcomeTag === h && (j.status === "waiting" || (j.zw && j.status === "joined")));
     const conv = this.convs.find((c) => c.tag === h);
     const ctl = !conv && this.convs.find((c) => this.ctlTag(c) === h);
     const hello = this.peeks.has(h) || this.joins.some((j) => j.helloTag === h);
@@ -1607,9 +1639,112 @@ export class Client {
     try { raw = JSON.parse(body.h); } catch { return; }
     const m = raw?.m ? cleanPayload(raw.m, Date.now()) : null;
     const w = raw?.w ? cleanPushTarget(raw.w) : null;
-    const hello = { n: str(raw?.n, 40) || "?", a: cleanAvatar(raw?.a), b: cleanBotInfo(raw?.b), m: m && m.text != null && !m.t ? { id: m.id, text: m.text, ts: m.ts } : null, g: raw?.g ? { name: str(raw.g.name, 60) || this.t("default.group") } : null, w: w?.e ? w : null };
+    const k = typeof raw?.k === "string" && raw.k.length < 60000 && !raw?.g ? raw.k : null; // the inviter's KeyPackage (zero wait)
+    const hello = { n: str(raw?.n, 40) || "?", a: cleanAvatar(raw?.a), b: cleanBotInfo(raw?.b), m: m && m.text != null && !m.t ? { id: m.id, text: m.text, ts: m.ts } : null, g: raw?.g ? { name: str(raw.g.name, 60) || this.t("default.group") } : null, w: w?.e ? w : null, k, spk: b64(spk) };
     if (peek) peek.hello = hello;
     for (const j of joins) { if (!j.hello) j.hello = hello; this.wakeInviter(j); }
+  }
+
+  // Zero wait, invitee side: the inviter's KeyPackage came in the hello, signed by the key of the link.
+  // We create the 1:1 group (we are leaf 0, the inviter leaf 1), send the Welcome sealed with the link
+  // secret on the "join" rendezvous, and are in the conversation at once. The inviter joins whenever
+  // their device comes online. Returns the join record, or null to fall back to the classic join.
+  async startFromHello(inv, secret, suite, hello, relays, helloTag, reply) {
+    const { impl, ctx } = this.cs(suite);
+    let theirs;
+    try {
+      const msg = decode(mlsMessageDecoder, unb64(hello.k));
+      if (msg?.wireformat !== wireformats.mls_key_package) return null;
+      theirs = msg.keyPackage;
+    } catch { return null; }
+    // The KeyPackage must be the link's: same key as the one that signed the hello, fingerprint in the link.
+    if (theirs.cipherSuite !== impl.id || hex(theirs.leafNode.signaturePublicKey) !== hex(unb64(hello.spk))) return null;
+    if ((await fingerprint(theirs.leafNode)) !== inv.f) return null;
+    const mine = await generateKeyPackage({ credential: this.credential(), cipherSuite: impl });
+    let state = await createGroup({ context: ctx, groupId: rand(16), keyPackage: mine.publicPackage, privateKeyPackage: mine.privatePackage });
+    let res;
+    try {
+      const add = await processKeyPackage({ context: ctx, state, keyPackage: theirs });
+      res = await createCommit({ context: ctx, state, extraProposals: [add], ratchetTreeExtension: true });
+    } catch (e) { console.warn("zero wait: unusable KeyPackage", e); return null; }
+    state = res.newState;
+    res.consumed.forEach(zeroOutUint8Array);
+    const joinTag = await rendezvousTag(secret, "join");
+    const w = b64(encode(mlsMessageEncoder, res.welcome));
+    const wHash = hex(await sha256(unb64(w)));
+    const n = this.me.name;
+    const sig = await this.signLabeled(impl, state.signaturePrivateKey, "welcome-back", `${joinTag}|${wHash}|${n}`);
+    const evt = await this.bigEvent({ tags: [["h", joinTag]], content: await seal(secret, "join", { z: 1, n, w, spk: b64(getOwnLeafNode(state).signaturePublicKey), sig }) });
+    // In the conversation as soon as one relay has it. A relay still connecting counts as "no" after a
+    // few seconds but sends the event once connected; if none confirmed, it is published again at the
+    // next start (kept with the join until a relay confirms).
+    const acks = await this.pool.publishAny(evt);
+    const conv = await this.newConv(state, { kind: "direct", peerName: hello.n || inv.n, relays, role: "invitee" });
+    if (hello.m) conv.messages.push({ id: hello.m.id, text: hello.m.text, ts: hello.m.ts, from: "peer", sender: hello.n, via: "link" });
+    conv.messages.push(this.sysMsg("system.peerReadsLater", { name: hello.n || inv.n }));
+    // Kept for a week: a refusal (the link was already used by someone else) arrives on the welcome tag.
+    const join = {
+      id: hex(rand(6)), created: Date.now(), status: "joined", zw: true, secret, inviterName: inv.n, fpr: inv.f, relays, suite,
+      welcomeTag: await rendezvousTag(secret, "welcome"), helloTag, hello, kpHash: wHash, convId: conv.id, publishedOn: acks.filter((a) => a.ok).map((a) => a.relay), outbox: [],
+    };
+    if (!join.publishedOn.length) join.welcomeBack = evt;
+    this.joins.push(join);
+    this.peeks.delete(helloTag);
+    await this.save();
+    await this.resubscribe();
+    if (reply) await this.flushOutbox(conv, [{ id: newId(), from: "me", text: reply, ts: Date.now(), status: "queued" }]);
+    const wake = hello.w;
+    if (wake && !this.tor) sendWake(wake, { ttl: 7 * 86400 }).then((ok) => this.onWake?.(ok, "inviter"), () => this.onWake?.(false, "inviter"));
+    await this.save();
+    return join;
+  }
+
+  // Zero wait, inviter side: the invitee created the conversation with our KeyPackage. First one wins
+  // (single-use link); a later one gets a signed refusal, like a second classic join.
+  async onWelcomeBack(inv, body) {
+    if (typeof body.w !== "string" || typeof body.spk !== "string" || typeof body.sig !== "string") return;
+    const wHash = hex(await sha256(unb64(body.w)));
+    if (inv.status !== "pending") {
+      if (wHash === inv.usedKpHash) return; // relays replay
+      return this.refuseExtraJoin(inv, wHash, str(body.n, 40));
+    }
+    if (inv.kind !== "direct" || !inv.kp || !inv.priv) return;
+    const { impl, ctx } = this.cs(inv.suite);
+    const name = str(body.n, 40) || "?";
+    const spk = unb64(body.spk);
+    if (!(await this.verifyLabeled(impl, spk, "welcome-back", `${inv.joinTag}|${wHash}|${body.n}`, body.sig))) return;
+    let state;
+    try {
+      const msg = decode(mlsMessageDecoder, unb64(body.w));
+      if (msg?.wireformat !== wireformats.mls_welcome) return;
+      state = await joinGroup({ context: ctx, welcome: msg.welcome, keyPackage: decode(keyPackageDecoder, inv.kp), privateKeys: decode(privateKeyPackageDecoder, inv.priv) });
+    } catch { return; }
+    // A 1:1 created by the one who signed this answer, with us as the second member, in the link's suite.
+    const members = getGroupMembers(state);
+    if (state.groupContext.cipherSuite !== impl.id || members.length !== 2 || state.privatePath.leafIndex !== 1 || hex(members[0].signaturePublicKey) !== hex(spk)) return;
+    const conv = await this.newConv(state, { kind: "direct", peerName: name, relays: this.relaysNow(), role: "inviter", label: inv.label, contact: inv.contact });
+    const after = Math.max(inv.created, ...(inv.outbox || []).map((m) => m.ts || 0));
+    conv.messages.push(this.sysMsg("system.contactJoined", { name }, { moment: "joined", ts: after + 1, at: Date.now() }));
+    inv.status = "used";
+    inv.convId = conv.id;
+    inv.usedKpHash = wHash;
+    inv.kp = inv.priv = null; // the leaf keys now live in the group state only
+    await this.resubscribe();
+    await this.flushOutbox(conv, inv.outbox);
+    inv.outbox = [];
+  }
+
+  // Single-use link used a second time: tell them (signed by our key), so that if *they* are the real
+  // invitee they can warn us.
+  async refuseExtraJoin(inv, kpHash, name) {
+    inv.extraJoins = (inv.extraJoins || 0) + 1;
+    this.onNotice(this.t("notice.inviteReused", { name: name || "?", label: inv.label || this.t("default.thisContact") }));
+    const conv = this.convs.find((c) => c.id === inv.convId);
+    if (!conv) return;
+    const st = this.loadState(conv);
+    const sig = await this.signLabeled(this.csOf(st).impl, st.signaturePrivateKey, "refused", `${inv.welcomeTag}|${kpHash}`);
+    const refusal = signEvent({ tags: [["h", inv.welcomeTag]], content: await seal(inv.secret, "welcome", { refused: "already-used", kpHash, spk: b64(getOwnLeafNode(st).signaturePublicKey), sig }) });
+    await this.pool.publish(refusal);
   }
 
   // Wake the inviter's device (a notification with no content), once, after joining: the conversation
@@ -1625,6 +1760,7 @@ export class Client {
     if (inv.status === "full") return; // a post-quantum group that could not take one more person
     let body;
     try { body = await unseal(inv.secret, "join", evt.content); } catch { return; } // not for us / garbage
+    if (body?.z === 1 && !inv.reusable) return this.onWelcomeBack(inv, body);
     if (typeof body?.kp !== "string") return;
     const { impl, ctx } = this.cs(inv.suite);
     const kpHash = hex(await sha256(unb64(body.kp)));
@@ -1634,16 +1770,7 @@ export class Client {
     } else if (inv.status !== "pending") {
       if (kpHash === inv.usedKpHash) return; // the accepted invitee's own join, replayed by a relay
       // Single-use link: someone else (forwarded or intercepted link) tried to use it.
-      // Tell them, so that if *they* are the real invitee, they can warn the inviter.
-      inv.extraJoins = (inv.extraJoins || 0) + 1;
-      this.onNotice(this.t("notice.inviteReused", { name: str(body.n, 40) || "?", label: inv.label || this.t("default.thisContact") }));
-      const conv = this.convs.find((c) => c.id === inv.convId);
-      if (!conv) return;
-      const st = this.loadState(conv);
-      const sig = await this.signLabeled(this.csOf(st).impl, st.signaturePrivateKey, "refused", `${inv.welcomeTag}|${kpHash}`);
-      const refusal = signEvent({ tags: [["h", inv.welcomeTag]], content: await seal(inv.secret, "welcome", { refused: "already-used", kpHash, spk: b64(getOwnLeafNode(st).signaturePublicKey), sig }) });
-      await this.pool.publish(refusal);
-      return;
+      return this.refuseExtraJoin(inv, kpHash, str(body.n, 40));
     }
     let kpMsg;
     try { kpMsg = decode(mlsMessageDecoder, unb64(body.kp)); } catch { return; }
@@ -1738,6 +1865,7 @@ export class Client {
       this.scheduleRefusalCheck(join);
       return;
     }
+    if (join.zw) return; // zero wait: we made the conversation; only a refusal can come here
     if (typeof body.w !== "string" || typeof body.m !== "string" || typeof body.sig !== "string" || typeof body.spk !== "string" || typeof body.kpHash !== "string") return;
     // Signed by the key whose fingerprint is in the link: otherwise ignore (an interceptor or a relay).
     const spk = unb64(body.spk);
@@ -1795,9 +1923,11 @@ export class Client {
   scheduleRefusalCheck(join) {
     clearTimeout(join._t);
     join._t = setTimeout(() => this.enqueue(async () => {
-      if (join.status !== "waiting") return;
+      if (join.status !== "waiting" && !(join.zw && join.status === "joined")) return;
       join.status = "refused";
       this.onNotice(this.t("notice.inviteUsedElsewhere", { name: join.inviterName }));
+      const conv = join.zw && this.convs.find((c) => c.id === join.convId);
+      if (conv) conv.messages.push(this.sysMsg("notice.inviteUsedElsewhere", { name: join.inviterName }));
       await this.save();
     }), 5000);
   }

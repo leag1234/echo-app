@@ -687,4 +687,5 @@ export default {
   "write.placeholder": "Your message",
   "write.number": "Number",
   "write.address": "Address",
+  "system.peerReadsLater": "{name} will read your messages next time they open Echo.",
 };
