@@ -46,8 +46,9 @@ const ECHO_WEB = "https://leag1234.github.io/echo-app/app/";
 const APP_PACKAGE = "io.github.leag1234.echo";
 const APK_URL = new URL("../echo.apk", ECHO_WEB).href;
 const STORE_LISTED = false; // the store button appears once the app is in a store (App Lounge, F-Droid)
-// Opens the app if installed (it then fetches the conversations from this browser), else the APK.
-const appIntent = (query = "") => `intent://leag1234.github.io/echo-app/app/${query}#Intent;scheme=https;package=${APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(APK_URL)};end`;
+// Opens the app. With fallback: the APK when the app is not installed (only on a tap: without one,
+// Android does not open the app and the browser would start downloading instead).
+const appIntent = (query = "", fallback = false) => `intent://leag1234.github.io/echo-app/app/${query}#Intent;scheme=https;package=${APP_PACKAGE};${fallback ? `S.browser_fallback_url=${encodeURIComponent(APK_URL)};` : ""}end`;
 const mobile = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || isIOS;
 // Some browsers announce the contact picker but cannot open it (the /e/OS browser: "Unable to open a
 // contact selector"): after such a failure, remembered on this device, the button is no longer shown.
@@ -1733,7 +1734,8 @@ function renderLinkConfirm() {
 const needsApp = () => androidBrowser && client.me && !client.tor
   && (client.convs.length || client.joins.length || client.invites.length || client.links.some((l) => l.handoff));
 function renderWall() {
-  const moved = client.links.some((l) => l.handoff && l.status === "active");
+  // Done once everything went to the app; a new invitation answered here since then goes too.
+  const moved = client.links.some((l) => l.handoff && l.status === "active") && !client.joins.some((j) => j.status === "waiting");
   if (moved) return [
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.doneTitle"))),
     h("section", { class: "card" }, h("p", {}, t("wall.doneText")),
@@ -1746,7 +1748,7 @@ function renderWall() {
       h("a", { class: "button primary big", href: APK_URL, download: "echo.apk" }, icon("smartphone", "inline"), t("wall.install")),
       h("p", { class: "hint" }, t("wall.installHint")),
       STORE_LISTED ? h("a", { class: "button", href: `market://details?id=${APP_PACKAGE}` }, t("wall.store")) : null,
-      h("a", { class: "button", href: appIntent("?handoff=1") }, t("wall.continue")),
+      h("a", { class: "button", href: appIntent("?handoff=1", true) }, t("wall.continue")),
       h("p", { class: "hint" }, t("wall.continueHint"))),
   ];
 }
@@ -1761,9 +1763,7 @@ async function startHandoff() {
 function renderHandoff() {
   const link = client.links.find((l) => l.id === view.id);
   if (!link) return go({ name: "home" });
-  const got = client.joins.length + client.convs.length;
-  const pending = link.pending?.length || 0;
-  const done = link.status === "active" && got > 0 && !pending;
+  const done = !!link.handoffDone;
   return [
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
     h("section", { class: "card" },

@@ -928,7 +928,11 @@ export class Client {
       await this.save();
       await this.resubscribe();
       await this.shareConvs(link, this.convs);
-      if (handoff) { link.handoff = true; await this.handOverJoins(link); }
+      if (handoff) {
+        link.handoff = true;
+        await this.handOverJoins(link);
+        await this.publishLink(link, { t: "handoff-done" }); // the app can say it has everything
+      }
       await this.save();
       return link;
     });
@@ -1037,6 +1041,7 @@ export class Client {
     try { body = await unseal(link.key, "link", env.b); } catch { return; }
     if (body?.t === "share") await this.onLinkShare(link, body);
     if (body?.t === "joins") await this.onLinkJoins(link, body);
+    if (body?.t === "handoff-done" && link.role === "new") { link.handoffDone = true; await this.save(); }
   }
 
   async onLinkShare(link, body) {
