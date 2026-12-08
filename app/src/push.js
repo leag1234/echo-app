@@ -16,7 +16,7 @@ export const PUSH_SUBJECT = "mailto:push@echo.invalid";
 export const UNIFIED_PUSH_HOSTS = ["ntfy.sh", "push.murena.com"];
 export const DIRECT_PUSH_HOSTS = ["updates.push.services.mozilla.com", ...UNIFIED_PUSH_HOSTS];
 // Forwarders shipped with this release (https URLs, also allowed by the CSP of index.html).
-export const PUSH_FORWARDERS = [];
+export const PUSH_FORWARDERS = ["https://elixirecho.org/push"];
 // Push services an endpoint may point to (anything else is refused: an endpoint is a URL a contact gave).
 const PUSH_HOST = /^(updates\.push\.services\.mozilla\.com|fcm\.googleapis\.com|[a-z0-9.-]*\.push\.apple\.com|[a-z0-9.-]*\.notify\.windows\.com|ntfy\.sh|push\.murena\.com)$/;
 
