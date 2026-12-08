@@ -680,4 +680,7 @@ export default {
   "write.address": "地址",
   "system.peerReadsLater": "{name} 下次打开 Echo 时会读到你的消息。",
   "wall.again": "应用中没有？重新转移",
+  "settings.push.noDistributor": "要在 Echo 关闭时收到通知，请从应用商店安装 ntfy（免费，无需账户）：它为 Echo 接收唤醒信号。",
+  "settings.push.serverNotListed": "你的通知服务使用了 Echo 尚不认识的服务器：只有在 Echo 打开时你才会收到通知。",
+  "settings.push.installNtfy": "安装 ntfy",
 };

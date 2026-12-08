@@ -681,4 +681,7 @@ export default {
   "write.address": "Adresse",
   "system.peerReadsLater": "{name} liest deine Nachrichten, sobald Echo das nächste Mal geöffnet wird.",
   "wall.again": "Nicht in der App? Erneut übertragen",
+  "settings.push.noDistributor": "Damit du benachrichtigt wirst, wenn Echo geschlossen ist, installiere ntfy (kostenlos, ohne Konto) aus deinem App-Store: Es empfängt die Weckrufe für Echo.",
+  "settings.push.serverNotListed": "Dein Benachrichtigungsdienst nutzt einen Server, den Echo noch nicht kennt: Du wirst nur benachrichtigt, solange Echo geöffnet ist.",
+  "settings.push.installNtfy": "ntfy installieren",
 };

@@ -10,11 +10,15 @@
 // server a contact chose, which would reveal its IP address to that contact.
 
 export const PUSH_SUBJECT = "mailto:push@echo.invalid";
-export const DIRECT_PUSH_HOSTS = ["updates.push.services.mozilla.com"];
+// UnifiedPush servers (Android app): the distributor on the phone (ntfy, built into /e/OS) gives an
+// address on one of these. They take a wake-up straight from a web page (CORS), RFC 8291 encrypted.
+// A fixed list, for the reason above: anything else would let a contact learn who writes to them.
+export const UNIFIED_PUSH_HOSTS = ["ntfy.sh", "push.murena.com"];
+export const DIRECT_PUSH_HOSTS = ["updates.push.services.mozilla.com", ...UNIFIED_PUSH_HOSTS];
 // Forwarders shipped with this release (https URLs, also allowed by the CSP of index.html).
 export const PUSH_FORWARDERS = [];
 // Push services an endpoint may point to (anything else is refused: an endpoint is a URL a contact gave).
-const PUSH_HOST = /^(updates\.push\.services\.mozilla\.com|fcm\.googleapis\.com|[a-z0-9.-]*\.push\.apple\.com|[a-z0-9.-]*\.notify\.windows\.com)$/;
+const PUSH_HOST = /^(updates\.push\.services\.mozilla\.com|fcm\.googleapis\.com|[a-z0-9.-]*\.push\.apple\.com|[a-z0-9.-]*\.notify\.windows\.com|ntfy\.sh|push\.murena\.com)$/;
 
 const te = new TextEncoder();
 const b64u = {
@@ -47,6 +51,16 @@ export async function sendWake(target, { ttl = 86400 } = {}) {
   if (!validPushEndpoint(target?.e)) return false;
   const authorization = await vapidAuth(target.e, target.vk, target.vp);
   const host = new URL(target.e).hostname;
+  if (UNIFIED_PUSH_HOSTS.includes(host)) {
+    // UnifiedPush takes no empty message: an encrypted "{}" (nothing in it either).
+    if (!target.k || !target.a) return false;
+    const body = await encryptWebPush(te.encode("{}"), target.k, target.a);
+    const r = await fetch(target.e, {
+      method: "POST", body, credentials: "omit", referrerPolicy: "no-referrer",
+      headers: { Authorization: authorization, TTL: String(ttl), Urgency: "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream" },
+    });
+    return r.ok;
+  }
   if (DIRECT_PUSH_HOSTS.includes(host)) {
     const r = await fetch(target.e, { method: "POST", headers: { Authorization: authorization, TTL: String(ttl), Urgency: "high" }, credentials: "omit", referrerPolicy: "no-referrer" });
     return r.ok;
@@ -68,5 +82,51 @@ export function cleanPushTarget(p) {
   const k = p.vk;
   if (!validPushEndpoint(p.e) || !str(p.vp, 100) || !k || k.kty !== "EC" || k.crv !== "P-256" || !str(k.x, 60) || !str(k.y, 60) || !str(k.d, 60)) return null;
   const via = typeof p.via === "string" && PUSH_FORWARDERS.includes(p.via) ? p.via : null;
-  return { e: p.e, vp: p.vp, vk: { kty: "EC", crv: "P-256", x: k.x, y: k.y, d: k.d }, via };
+  // RFC 8291 keys of a UnifiedPush subscription (receiver's P-256 public key, 16-byte auth secret).
+  const up = typeof p.k === "string" && /^[A-Za-z0-9_-]{87}$/.test(p.k) && typeof p.a === "string" && /^[A-Za-z0-9_-]{22}$/.test(p.a);
+  return { e: p.e, vp: p.vp, vk: { kty: "EC", crv: "P-256", x: k.x, y: k.y, d: k.d }, via, ...(up ? { k: p.k, a: p.a } : {}) };
+}
+
+// --- RFC 8291 (Web Push message encryption, aes128gcm) ---------------------------------------------
+const cat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let i = 0; for (const p of parts) { out.set(p, i); i += p.length; } return out; };
+async function hkdf(salt, ikm, info, bytes) {
+  const key = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, key, bytes * 8));
+}
+
+// Keys a device gives with its UnifiedPush address: P-256 public key and auth secret (base64url).
+// The private key is kept only to be able to read messages one day; wake-ups carry nothing.
+export async function newWebPushKeys() {
+  const k = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  return {
+    p256dh: b64u.enc(new Uint8Array(await crypto.subtle.exportKey("raw", k.publicKey))),
+    auth: b64u.enc(crypto.getRandomValues(new Uint8Array(16))),
+    priv: await crypto.subtle.exportKey("jwk", k.privateKey),
+  };
+}
+
+// One record, as RFC 8291 section 4: header (salt, rs = 4096, sender's public key), then the
+// AES-128-GCM ciphertext of plaintext + 0x02. test: fixed sender key pair and salt (test vector).
+export async function encryptWebPush(plaintext, uaPublicB64, authB64, test = {}) {
+  const uaPublic = b64u.dec(uaPublicB64), auth = b64u.dec(authB64);
+  const ec = { name: "ECDH", namedCurve: "P-256" };
+  let asPrivate, asPublic;
+  if (test.asPrivate) {
+    asPublic = b64u.dec(test.asPublic);
+    const jwk = { kty: "EC", crv: "P-256", d: test.asPrivate, x: b64u.enc(asPublic.slice(1, 33)), y: b64u.enc(asPublic.slice(33, 65)), ext: true };
+    asPrivate = await crypto.subtle.importKey("jwk", jwk, ec, false, ["deriveBits"]);
+  } else {
+    const k = await crypto.subtle.generateKey(ec, true, ["deriveBits"]);
+    asPrivate = k.privateKey;
+    asPublic = new Uint8Array(await crypto.subtle.exportKey("raw", k.publicKey));
+  }
+  const uaKey = await crypto.subtle.importKey("raw", uaPublic, ec, false, []);
+  const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: uaKey }, asPrivate, 256));
+  const ikm = await hkdf(auth, ecdh, cat(te.encode("WebPush: info\0"), uaPublic, asPublic), 32);
+  const salt = test.salt ? b64u.dec(test.salt) : crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, te.encode("Content-Encoding: aes128gcm\0"), 16);
+  const nonce = await hkdf(salt, ikm, te.encode("Content-Encoding: nonce\0"), 12);
+  const key = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, key, cat(plaintext, new Uint8Array([2]))));
+  return cat(salt, new Uint8Array([0, 0, 0x10, 0, asPublic.length]), asPublic, ct);
 }

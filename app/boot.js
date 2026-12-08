@@ -241,6 +241,27 @@ async function bootAndroid() {
   });
   // Every contact, after the system's "Allow" (null if refused): [{ name, tels, emails }].
   window.EchoContacts = { all: () => call("allContacts") };
+  // Notifications: Android's own, behind the Notification API the app already uses.
+  function AppNotification(title, opts = {}) { A.notify(String(title), String(opts.body || ""), String(opts.data?.conv || "")); }
+  Object.defineProperty(AppNotification, "permission", { get: () => (A.notificationsAllowed() ? "granted" : "default") });
+  AppNotification.requestPermission = async () => ((await call("requestNotifications")) ? "granted" : "denied");
+  Object.defineProperty(window, "Notification", { value: AppNotification, configurable: true, writable: true });
+  // UnifiedPush (Push.java): the distributor's answers arrive as events.
+  const pushWaiters = [];
+  window.EchoPushEvent = (type, value) => {
+    for (const w of pushWaiters.splice(0)) w({ type, value });
+    window.dispatchEvent(new CustomEvent("echo-push", { detail: { type, value } }));
+  };
+  window.EchoPush = {
+    distributors: () => JSON.parse(A.pushDistributors()),
+    state: () => JSON.parse(A.pushState()),
+    register: (pkg, vapid) => new Promise((resolve) => {
+      pushWaiters.push(resolve);
+      setTimeout(() => resolve({ type: "timeout" }), 30000);
+      A.pushRegister(pkg, vapid);
+    }),
+    unregister: () => A.pushUnregister(),
+  };
   window.OC_APP = "android";
   try {
     // The code hash, as the service worker computes it on the web: SHA-256 of manifest.json.

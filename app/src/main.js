@@ -3,7 +3,7 @@ import { Client, decodeInvite, encodeInvite, decodeLinkOffer, b64u, DEFAULT_RELA
 import { openStore } from "./store.js";
 import { prepareFile, MAX_FILE_BYTES } from "./media.js";
 import { t, setLang, getLang, detectLang, locale, LANGS, formatLocale, hourCycle, setClock, setRegion, REGIONS } from "./i18n.js";
-import { newVapid, PUSH_FORWARDERS, DIRECT_PUSH_HOSTS } from "./push.js";
+import { newVapid, PUSH_FORWARDERS, DIRECT_PUSH_HOSTS, newWebPushKeys, validPushEndpoint } from "./push.js";
 import { Calls, RINGTONE_NAMES, DEFAULT_RINGTONE, previewRingtone } from "./call.js";
 import { parseVCards } from "./vcard.js";
 import { Scanner, echoFragment, canScan } from "./scan.js";
@@ -2260,6 +2260,7 @@ async function enableNotifications() {
 // arrives is a content-free wake-up: the service worker shows "New message", nothing else.
 const canPush = "PushManager" in window && "serviceWorker" in navigator;
 async function enablePush() {
+  if (inApp && !client.tor && Notification.permission === "granted") return enableUnifiedPush();
   if (!canPush || client.tor || !canNotify || Notification.permission !== "granted") return;
   try {
     const reg = await navigator.serviceWorker.ready;
@@ -2276,7 +2277,43 @@ async function enablePush() {
     if (!cur || cur.e !== sub.endpoint || cur.vp !== vapid.pub || cur.via !== via) await client.setPushTarget({ e: sub.endpoint, vp: vapid.pub, vk: vapid.priv, via });
   } catch (e) { console.warn("push", e); ui.pushState = "failed"; }
 }
+// Android app: the UnifiedPush distributor of the phone (ntfy, built into /e/OS) gives the address;
+// the app adds its RFC 8291 keys, since UnifiedPush only carries encrypted messages (push.js).
+async function enableUnifiedPush() {
+  const P = window.EchoPush;
+  try {
+    const ds = P.distributors();
+    if (!ds.length) { ui.pushState = "noDistributor"; return; }
+    let vapid = await client.store.get("vapid");
+    if (!vapid) { vapid = await newVapid(); await client.store.set("vapid", vapid); }
+    let keys = await client.store.get("webpushKeys");
+    if (!keys) { keys = await newWebPushKeys(); await client.store.set("webpushKeys", keys); }
+    const st = P.state();
+    const pkg = ds.some((d) => d.pkg === st.pkg) ? st.pkg : ds[0].pkg;
+    let endpoint = st.pkg === pkg && st.endpoint ? st.endpoint : null;
+    if (!endpoint) {
+      const r = await P.register(pkg, vapid.pub);
+      endpoint = r.type === "endpoint" ? r.value : null;
+    }
+    if (!endpoint) { ui.pushState = "failed"; return; }
+    if (!validPushEndpoint(endpoint)) { ui.pushState = "serverNotListed"; return; }
+    ui.pushState = "ok";
+    const cur = client.pushTarget;
+    if (!cur || cur.e !== endpoint || cur.vp !== vapid.pub || cur.k !== keys.p256dh) {
+      await client.setPushTarget({ e: endpoint, vp: vapid.pub, vk: vapid.priv, via: null, k: keys.p256dh, a: keys.auth });
+    }
+  } catch (e) { console.warn("unifiedpush", e); ui.pushState = "failed"; }
+}
+if (inApp) {
+  // A new address from the distributor (it may change), or the registration ended there.
+  window.addEventListener("echo-push", (e) => {
+    if (!client?.prefs?.notify) return;
+    if (e.detail.type === "endpoint" || e.detail.type === "unregistered") enablePush().then(() => render());
+  });
+  window.echoOpenConv = (id) => { if (client?.convs.some((c) => c.id === id)) go({ name: "chat", id }); };
+}
 async function disablePush() {
+  if (inApp) { try { window.EchoPush.unregister(); } catch {} }
   try { (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.unsubscribe(); } catch {}
   if (client.pushTarget) await client.setPushTarget(null);
   ui.pushState = null;
@@ -2317,6 +2354,7 @@ function prefsCard() {
     canNotify ? toggle("p-notify", t("settings.notif"), t("settings.notifHint"), p.notify && Notification.permission === "granted",
       async (on, el) => { if (on) { el.checked = await enableNotifications(); if (!el.checked) notices.push(t("settings.notifDenied")); } else { await client.setPrefs({ notify: false }); await disablePush(); } render(); }) : null,
     canNotify && p.notify && ui.pushState ? h("p", { class: "hint" }, t(`settings.push.${ui.pushState}`)) : null,
+    inApp && p.notify && ui.pushState === "noDistributor" ? h("a", { class: "button", href: "market://details?id=io.heckel.ntfy" }, t("settings.push.installNtfy")) : null,
     canNotify ? toggle("p-preview", t("settings.preview"), t("settings.previewHint"), p.preview, (on) => client.setPrefs({ preview: on })) : null,
     toggle("p-read", t("settings.readReceipts"), t("settings.readReceiptsHint"), p.readReceipts !== false, (on) => client.setPrefs({ readReceipts: on })));
 }

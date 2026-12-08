@@ -689,4 +689,7 @@ export default {
   "write.address": "Address",
   "system.peerReadsLater": "{name} will read your messages next time they open Echo.",
   "wall.again": "Not in the app? Transfer them again",
+  "settings.push.noDistributor": "To be told when Echo is closed, install ntfy (free, no account) from your app store: it receives the wake-ups for Echo.",
+  "settings.push.serverNotListed": "Your notification service uses a server Echo doesn't know yet: you'll be told about messages only while Echo is open.",
+  "settings.push.installNtfy": "Install ntfy",
 };

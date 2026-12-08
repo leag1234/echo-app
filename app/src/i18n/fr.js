@@ -680,4 +680,7 @@ export default {
   "write.address": "Adresse",
   "system.peerReadsLater": "{name} lira vos messages à sa prochaine ouverture d'Echo.",
   "wall.again": "Elles n'y sont pas ? Les transférer à nouveau",
+  "settings.push.noDistributor": "Pour être prévenu quand Echo est fermé, installez ntfy (gratuit, sans compte) depuis votre store d'apps : il reçoit les réveils pour Echo.",
+  "settings.push.serverNotListed": "Votre service de notifications utilise un serveur qu'Echo ne connaît pas encore : vous serez prévenu seulement quand Echo est ouvert.",
+  "settings.push.installNtfy": "Installer ntfy",
 };

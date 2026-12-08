@@ -681,4 +681,7 @@ export default {
   "write.address": "Adres",
   "system.peerReadsLater": "{name} leest je berichten zodra Echo de volgende keer wordt geopend.",
   "wall.again": "Niet in de app? Opnieuw overzetten",
+  "settings.push.noDistributor": "Installeer ntfy (gratis, zonder account) uit je appwinkel om een melding te krijgen als Echo gesloten is: het ontvangt de wekoproepen voor Echo.",
+  "settings.push.serverNotListed": "Je meldingsdienst gebruikt een server die Echo nog niet kent: je krijgt alleen meldingen zolang Echo open is.",
+  "settings.push.installNtfy": "ntfy installeren",
 };

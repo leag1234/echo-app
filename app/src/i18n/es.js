@@ -681,4 +681,7 @@ export default {
   "write.address": "Dirección",
   "system.peerReadsLater": "{name} leerá tus mensajes la próxima vez que abra Echo.",
   "wall.again": "¿No están en la app? Transferirlas de nuevo",
+  "settings.push.noDistributor": "Para recibir avisos con Echo cerrado, instala ntfy (gratis, sin cuenta) desde tu tienda de apps: recibe los avisos de Echo.",
+  "settings.push.serverNotListed": "Tu servicio de notificaciones usa un servidor que Echo aún no conoce: solo recibirás avisos con Echo abierto.",
+  "settings.push.installNtfy": "Instalar ntfy",
 };
