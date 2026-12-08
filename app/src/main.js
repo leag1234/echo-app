@@ -240,6 +240,26 @@ function inviteTexts(rec) {
   };
 }
 
+// A phone number in international form (+33612345678) for wa.me / signal.me, or null when it cannot be
+// told: a number written with + or 00 is kept; a national one gets the calling code of the person's region
+// (Settings, or the browser's), without the trunk "0" where the country uses one.
+const CALLING = { US: [1], CA: [1], GB: [44, 0], AU: [61, 0], IE: [353, 0], FR: [33, 0], BE: [32, 0], CH: [41, 0], DE: [49, 0], AT: [43, 0], NL: [31, 0], ES: [34], MX: [52], AR: [54, 0], IT: [39], CN: [86, 0], TW: [886, 0] };
+// A browser set to "fr" alone says no country: its time zone tells it.
+const TZ_COUNTRY = { "Europe/Paris": "FR", "Europe/Brussels": "BE", "Europe/Zurich": "CH", "Europe/Berlin": "DE", "Europe/Vienna": "AT", "Europe/Amsterdam": "NL", "Europe/Madrid": "ES", "Europe/Rome": "IT", "Europe/London": "GB", "Europe/Dublin": "IE", "America/Toronto": "CA", "America/Montreal": "CA", "America/Vancouver": "CA", "America/Mexico_City": "MX", "America/Argentina/Buenos_Aires": "AR", "Australia/Sydney": "AU", "Australia/Melbourne": "AU", "Asia/Shanghai": "CN", "Asia/Taipei": "TW" };
+const timeZoneName = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; } };
+function intlPhone(tel) {
+  const raw = String(tel || "").replace(/[^\d+]/g, "");
+  if (/^\+\d{7,15}$/.test(raw)) return raw;
+  if (/^00\d{7,15}$/.test(raw)) return `+${raw.slice(2)}`;
+  if (!/^\d{6,14}$/.test(raw)) return null;
+  const cc = CALLING[(formatLocale().split("-")[1] || "").toUpperCase() || TZ_COUNTRY[timeZoneName()]];
+  if (!cc) return null;
+  const [code, trunk] = cc;
+  if (code === 1) return raw.length === 10 ? `+1${raw}` : raw.length === 11 && raw[0] === "1" ? `+${raw}` : null;
+  if (trunk === 0) return raw[0] === "0" ? `+${code}${raw.slice(1)}` : null;
+  return `+${code}${raw}`;
+}
+
 // --- views: first contact ---------------------------------------------------------------
 function renderOnboarding() {
   const input = h("input", { id: "name", autocomplete: "given-name", placeholder: t("welcome.namePlaceholder"), maxlength: 40, required: true });
@@ -1215,26 +1235,40 @@ function renderSend() {
     const copy = async () => { try { await navigator.clipboard.writeText(txt.sms); copied.hidden = false; } catch {} };
     const done = h("span", { class: "ok-text", hidden: true }, " ✓");
     const mark = () => { done.hidden = false; };
+    // On a computer, where there is no SMS app: WhatsApp (web or app) takes a prefilled text, straight in
+    // the person's conversation when the number is known; Signal opens the conversation but cannot be
+    // given a text, so it is copied first, to paste.
+    const desk = !mobile;
+    const intl = tel ? intlPhone(tel) : null;
+    const waHref = `https://wa.me/${intl ? intl.slice(1) : ""}?text=${encodeURIComponent(txt.sms)}`;
+    const signalCopied = h("p", { class: "hint", hidden: true }, t("send.signalCopied"));
+    const smsHere = tel && (!desk || /Macintosh/.test(navigator.userAgent)); // Messages on a Mac sends SMS through the iPhone
+    const deskMain = desk ? (tel || !mail ? "wa" : "mail") : null;
     return h("section", { class: "card" },
       h("p", { class: "row-title" }, rec.label, done),
       h("div", { class: "actions" },
-        tel ? h("a", { class: "button primary", href: smsHref, onclick: () => { copy(); mark(); } }, t("send.sms", { tel })) : null,
-        mail ? h("a", { class: `button${tel ? "" : " primary"}`, href: mailHref, onclick: mark }, t("send.email", { email: mail })) : null,
+        desk ? h("a", { class: `button${deskMain === "wa" ? " primary" : ""}`, href: waHref, target: "_blank", rel: "noopener noreferrer", onclick: mark }, t("send.whatsapp")) : null,
+        desk && intl ? h("a", { class: "button", href: `https://signal.me/#p/${intl}`, target: "_blank", rel: "noopener noreferrer", onclick: async () => {
+          try { await navigator.clipboard.writeText(txt.sms); signalCopied.hidden = false; } catch {}
+          mark();
+        } }, t("send.signal")) : null,
+        smsHere ? h("a", { class: `button${desk ? "" : " primary"}`, href: smsHref, onclick: () => { copy(); mark(); } }, t("send.sms", { tel })) : null,
+        mail ? h("a", { class: `button${(desk ? deskMain === "mail" : !tel) ? " primary" : ""}`, href: mailHref, onclick: mark }, t("send.email", { email: mail })) : null,
         // No number or address: the person is chosen in the app picked from the Share menu.
-        canShare ? h("button", { type: "button", class: tel || mail ? "button" : "button primary big", onclick: async () => {
+        canShare ? h("button", { type: "button", class: tel || mail || desk ? "button" : "button primary big", onclick: async () => {
           try { await navigator.share({ text: txt.sms }); mark(); } catch (e) { if (e.name !== "AbortError") await copy(); }
-        } }, tel || mail ? t("send.share") : t("send.shareMain")) : null,
+        } }, tel || mail || desk ? t("send.share") : t("send.shareMain")) : null,
         // No Share menu (Firefox on a computer): the mail app, or the SMS app on a phone, without a recipient.
-        !canShare && !tel && !mail ? h("a", { class: "button primary", href: mailHref, onclick: () => { copy(); mark(); } }, t("send.emailAny")) : null,
+        !canShare && !tel && !mail ? h("a", { class: `button${desk ? "" : " primary"}`, href: mailHref, onclick: () => { copy(); mark(); } }, t("send.emailAny")) : null,
         !canShare && !tel && mobile ? h("a", { class: "button", href: smsHref, onclick: () => { copy(); mark(); } }, t("send.smsAny")) : null,
         h("button", { type: "button", class: "button", onclick: async (ev) => { await copy(); ev.target.textContent = t("send.copied"); } }, t("send.copy"))),
-      copied,
+      copied, signalCopied,
       h("details", {}, h("summary", {}, t("send.showText", { chars: t("send.chars", { n: txt.sms.length }), parts: t("send.smsParts", { n: smsSegments(txt.sms) }) })), h("p", { class: "invite-text" }, txt.sms)),
       h("details", {}, h("summary", {}, t("send.showQr")), qrNode(inviteLink(rec))));
   });
   return [
     h("header", { class: "bar" }, h("h1", {}, t("send.title"))),
-    h("p", { class: "hint" }, recs.some((r) => !r.contact?.tel && !r.contact?.email)
+    h("p", { class: "hint" }, !mobile ? t("send.hintDesktop") : recs.some((r) => !r.contact?.tel && !r.contact?.email)
       ? t(canShare ? "send.hintPick" : "send.hintPickNoShare")
       : recs.length > 1 ? t("send.hintMany") : t("send.hintOne")),
     ...cards,
