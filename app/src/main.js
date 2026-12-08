@@ -205,9 +205,12 @@ function takeLinkFromUrl() {
 const forgetUrlLink = () => { try { sessionStorage.removeItem(LINK_KEY); } catch {} };
 const defaultDeviceLabel = () => (/iPad|Tablet/.test(navigator.userAgent) ? t("link.deviceTablet") : /Android|iPhone|Mobile/.test(navigator.userAgent) ? t("link.devicePhone") : t("link.deviceComputer"));
 
+// Where links sent to others lead: this page, except in the Android app, whose own address
+// (https://appassets.androidplatform.net/app/) exists only inside the app.
+const shareBase = () => (inApp ? ECHO_WEB : location.origin + location.pathname);
 function inviteLink(rec) {
   // The code hash lets the invitee's browser refuse a different (possibly tampered) version.
-  const base = location.origin + location.pathname;
+  const base = shareBase();
   return `${base}#i=${encodeInvite(rec.invite)}${window.OC_CODE_HASH ? `&c=${window.OC_CODE_HASH.slice(0, 24)}` : ""}`;
 }
 
@@ -1673,7 +1676,7 @@ function renderLinkNew() {
         } }, t("link.showCode"))),
     ];
   }
-  const url = `${location.origin}${location.pathname}#l=${link.offer}`;
+  const url = `${shareBase()}#l=${link.offer}`;
   const got = client.convs.filter((c) => c.viaLink === link.id).length;
   const waiting = link.pending?.length || 0;
   const field = h("input", { id: "linkurl", readonly: true, value: url, onfocus: (e) => e.target.select() });
