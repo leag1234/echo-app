@@ -270,7 +270,7 @@ function renderOnboarding() {
     if (!name) return;
     await client.setName(name, ui.avatarPick);
     client.store.persist();
-    go(contactsWay() && !client.prefs.contactsAsked ? { name: "contactsAsk" } : { name: "home" });
+    go(!androidBrowser && contactsWay() && !client.prefs.contactsAsked ? { name: "contactsAsk" } : { name: "home" });
   } },
     h("label", { for: "name" }, t("welcome.nameLabel")),
     input,
@@ -292,7 +292,7 @@ function renderOnboarding() {
       h("ul", { class: "perks" },
         h("li", {}, icon("lock"), t("common.e2e")),
         h("li", {}, icon("user-x"), t("welcome.perkNoAccount")),
-        inApp ? null : h("li", {}, icon("package-x"), t("welcome.perkNoInstall")))),
+        inApp || androidBrowser ? null : h("li", {}, icon("package-x"), t("welcome.perkNoInstall")))),
     form,
     other,
   ];
@@ -1873,10 +1873,13 @@ function renderContacts() {
     h("header", { class: "bar home-bar" },
       h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, client.me.avatar, { small: true })),
       h("h1", { class: "t-title-l" }, t("contacts.title"))),
-    !usingContacts() && way && way !== "none" ? h("section", { class: "card" },
+    !usingContacts() && androidBrowser ? h("section", { class: "card" },
+      h("p", { class: "row-title" }, t("contacts.useCardTitle")), h("p", { class: "hint" }, t("contacts.inApp")),
+      h("button", { class: "primary", onclick: () => go({ name: "getApp" }) }, icon("smartphone", "inline"), t("contacts.installApp"))) : null,
+    !usingContacts() && !androidBrowser && way && way !== "none" ? h("section", { class: "card" },
       h("p", { class: "row-title" }, t("contacts.useCardTitle")), h("p", { class: "hint" }, t("contacts.useCardText")),
       h("button", { class: "primary", onclick: async (e) => { e.target.disabled = true; await useContacts(); render(); } }, t("contacts.use"))) : null,
-    !usingContacts() && way === "none" ? h("p", { class: "hint" }, t("contacts.unavailable")) : null,
+    !usingContacts() && !androidBrowser && way === "none" ? h("p", { class: "hint" }, t("contacts.unavailable")) : null,
     usingContacts() && book.length ? h("p", { class: "promise small" }, icon("lock", "inline"), h("span", {}, t("contacts.kept", { n: book.length }))) : null,
     search,
     h("div", { class: "actions contact-actions" },
@@ -1980,6 +1983,34 @@ function renderWall() {
   ];
 }
 
+// Android browser: Echo is used in its app (contacts, reliable notifications, the scanner), offered from the
+// first screen. The browser stays possible ("Continue in the browser", remembered on this device); an
+// invitation is still read and answered here first, then renderWall.
+const webChosen = () => { try { return localStorage.getItem("echo-web-ok") === "1"; } catch { return false; } };
+function renderGetApp() {
+  const fresh = !client.me;
+  return [
+    h("header", { class: "hero welcome" }, appLogo(),
+      h("h1", { class: "t-title-l" }, t("getapp.title")),
+      h("p", { class: "lede" }, t("getapp.lede")),
+      h("ul", { class: "perks" },
+        h("li", {}, icon("users"), t("getapp.contacts")),
+        h("li", {}, icon("bell"), t("getapp.notify")),
+        h("li", {}, icon("qr-code"), t("getapp.scan")))),
+    h("section", { class: "card" },
+      h("a", { class: "button primary big", href: APK_URL, download: "echo.apk" }, icon("smartphone", "inline"), t("wall.install")),
+      h("p", { class: "hint" }, t("wall.installHint")),
+      STORE_LISTED ? h("a", { class: "button", href: `market://details?id=${APP_PACKAGE}` }, t("wall.store")) : null,
+      // Already installed: open it (a new profile there), or hand this one over with its conversations.
+      fresh ? h("a", { class: "button", href: appIntent("", true) }, t("getapp.open"))
+        : h("a", { class: "button", href: appIntent("?handoff=1", true) }, t("wall.continue")),
+      fresh ? null : h("p", { class: "hint" }, t("wall.continueHint"))),
+    fresh
+      ? h("button", { class: "text", onclick: () => { try { localStorage.setItem("echo-web-ok", "1"); } catch {} ui.webOk = true; render(); } }, t("getapp.browser"))
+      : h("button", { class: "text", onclick: () => go({ name: "home" }) }, t("getapp.later")),
+  ];
+}
+
 // In the app: take the conversations from the browser of this phone (a device link, without QR code:
 // the offer goes to the browser directly).
 async function startHandoff(from) {
@@ -2015,7 +2046,7 @@ const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify", "contacts", "
 const VIEWS = {
   home: renderHome, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
-  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, appearance: renderAppearance, contactsAsk: renderContactsAsk, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
+  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
 
 let lastViewKey = "";
@@ -2043,7 +2074,7 @@ function render() {
   const wallClass = ["chat", "group", "pending", "write"].includes(view.name) ? " wall" : "";
   let mainClass = `view-${view.name}${wallClass}`;
   try {
-    if (!client.me && !["join", "linknew", "linkconfirm", "handoff"].includes(view.name)) content = renderOnboarding();
+    if (!client.me && !["join", "linknew", "linkconfirm", "handoff"].includes(view.name)) content = androidBrowser && !ui.webOk && !webChosen() ? renderGetApp() : renderOnboarding();
     // A new invitation can always be read and answered here; then the install screen.
     else if (needsApp() && view.name !== "linkconfirm" && !(view.name === "join" && view.invite && !client.joins.some((j) => b64u.enc(j.secret) === view.invite.s))) content = renderWall();
     else content = (VIEWS[view.name] || renderHome)();
@@ -2193,7 +2224,11 @@ function topBar() {
   if (ui.updateReady) return h("div", { class: "topbar", role: "status" },
     icon("rotate-ccw"), h("span", { class: "topbar-text" }, t("update.ready")),
     h("button", { class: "primary", onclick: () => location.reload() }, t("update.restart")));
-  if (!client?.me || installed() || androidBrowser || ["join", "linknew", "linkconfirm"].includes(view.name)) return null; // Android: the app is offered instead
+  if (!client?.me || installed() || ["join", "linknew", "linkconfirm", "getApp"].includes(view.name)) return null;
+  if (androidBrowser) return h("div", { class: "topbar", role: "region", "aria-label": t("getapp.title") }, // Android: the app, not a web app
+    h("img", { class: "topbar-icon", src: "img/icon-192.png", alt: "" }),
+    h("span", { class: "topbar-text" }, t("install.barApp")),
+    h("button", { class: "primary", onclick: () => go({ name: "getApp" }) }, t("install.button")));
   const how = isIOS ? (/CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent) ? t("install.iosSafari") : t("install.ios"))
     : /Android/.test(navigator.userAgent) ? t("install.android") : t("install.other");
   return h("div", { class: "topbar", role: "region", "aria-label": t("install.title") },
