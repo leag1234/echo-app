@@ -1487,7 +1487,9 @@ export class Client {
       const h = JSON.stringify({ n: this.me.name, a: cleanAvatar(this.me.avatar) || undefined, m: text ? { id: rec.outbox[0].id, text, ts: now } : null, g: group ? { name: group.name } : null, w, k });
       const sig = await this.signLabeled(this.cs(suite).impl, signKey, "hello", `${rec.helloTag}|${h}`);
       const evt = signEvent({ tags: [["h", rec.helloTag]], content: await seal(secret, "hello", { h, spk: b64(spk), sig }) });
-      const acks = await this.pool.publish(evt);
+      // One relay holding it is enough to send the link (the SMS takes longer to arrive): the others keep
+      // going in the background, so a slow or unreachable relay never holds the SMS app for 8 s.
+      const acks = await this.pool.publishAny(evt);
       rec.helloAcks = acks.filter((a) => a.ok).length;
     }
     return rec;

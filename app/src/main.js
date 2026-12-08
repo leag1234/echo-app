@@ -297,9 +297,10 @@ function renderOnboarding() {
     h("button", { class: "primary big", type: "submit" }, t("welcome.start")),
     h("p", { class: "hint" }, t("welcome.nameHint")),
   );
+  const fromBrowser = inApp ? h("section", { class: "card soft" },
+    h("p", {}, t("handoff.startIntro")),
+    h("button", { class: "primary", onclick: () => startHandoff() }, t("handoff.start"))) : null;
   const other = h("section", { class: "card soft" },
-    inApp ? h("p", {}, t("handoff.startIntro")) : null,
-    inApp ? h("button", { class: "primary", onclick: () => startHandoff() }, t("handoff.start")) : null,
     h("p", {}, t("welcome.otherDevice")),
     h("button", { onclick: () => go({ name: "linknew" }) }, t("welcome.recover")));
   return [
@@ -311,6 +312,7 @@ function renderOnboarding() {
         h("li", {}, icon("lock"), t("common.e2e")),
         h("li", {}, icon("user-x"), t("welcome.perkNoAccount")),
         inApp || androidBrowser ? null : h("li", {}, icon("package-x"), t("welcome.perkNoInstall")))),
+    fromBrowser,
     form,
     other,
   ];
@@ -1207,7 +1209,7 @@ function renderCompose() {
     const people = [...picked, ...(typed.name || typed.tel || typed.email ? [typed] : [])];
     if (!people.length || (!picked.length && !typed.name && !known.open)) { name.focus(); return; }
     if (!group && !text.value.trim()) { text.focus(); return; }
-    e.submitter && (e.submitter.disabled = true);
+    if (e.submitter) { e.submitter.disabled = true; e.submitter.textContent = t("write.preparing"); }
     const ids = [];
     for (const p of people) {
       const r = await client.createInvite({ label: p.name || p.tel || p.email, contact: p, text: text.value.trim() || undefined, groupConvId: group?.id });
@@ -1749,6 +1751,11 @@ function renderLinkNew() {
 function renderLinkConfirm() {
   const offer = view.offer;
   const done = view.linkId ? client.links.find((l) => l.id === view.linkId) : null;
+  if (offer.handoff && !client.me) { // nothing here to hand over: back to the app, which starts afresh
+    forgetUrlLink();
+    setTimeout(() => { location.href = appIntent("?handoff=none"); }, 50);
+    return [h("header", { class: "hero" }, appLogo(), h("p", { class: "hint pulse", role: "status" }, t("handoff.back")))];
+  }
   if (!client.me) return [
     h("header", { class: "hero" }, h("p", { class: "eyebrow" }, "Echo"), h("h1", {}, t("link.linkTitle"))),
     h("section", { class: "card" }, h("p", {}, t("link.noConvsHere")),
@@ -1780,7 +1787,7 @@ function renderLinkConfirm() {
           setTimeout(() => { location.href = appIntent(); }, 1200); // back to the app
         } catch (x) { e.target.disabled = false; e.target.textContent = t("handoff.confirm"); notices.push(errText(x)); render(); }
       } }, t("handoff.confirm")),
-      h("button", { class: "text", onclick: () => { forgetUrlLink(); go({ name: "home" }); } }, t("common.cancel"))),
+      h("button", { class: "text", onclick: () => { forgetUrlLink(); go({ name: "home" }); location.href = appIntent("?handoff=none"); } }, t("common.cancel"))),
   ];
   const input = h("input", { id: "mylabel", maxlength: 30, value: defaultDeviceLabel() });
   return [
@@ -1901,7 +1908,14 @@ function renderContacts() {
   const MAX = 400;
   const way = contactsWay();
   const search = h("input", { id: "csearch", type: "search", autocomplete: "off", placeholder: t("contacts.search"), "aria-label": t("contacts.search"), value: view.q || "",
-    oninput: (e) => { view.q = e.target.value; render(); } });
+    // Only the results are redrawn: re-creating the field on each letter would put the caret back at the
+    // start (letters typed backwards) and break the keyboard's word in progress.
+    oninput: (e) => {
+      view.q = e.target.value;
+      const fresh = h("div", {}, ...[renderContacts()].flat().filter(Boolean)).querySelector("#contacts-results");
+      const old = document.getElementById("contacts-results");
+      if (fresh && old) old.replaceWith(fresh); else render();
+    } });
   const row = (title, sub, av, onclick, extra) => h("li", {}, h("button", { class: "row", onclick }, av,
     h("span", { class: "row-main" }, h("span", { class: "row-top" }, h("span", { class: "row-title" }, title, extra || null)), sub ? h("span", { class: "row-sub" }, sub) : null)));
   return [
@@ -1920,6 +1934,7 @@ function renderContacts() {
     h("div", { class: "actions contact-actions" },
       canScan() ? h("button", { type: "button", onclick: () => go({ name: "scan" }) }, icon("qr-code", "inline"), t("contacts.scan")) : null,
       h("button", { type: "button", onclick: () => go({ name: "compose" }) }, icon("user-plus", "inline"), t("contacts.new"))),
+    h("div", { id: "contacts-results" },
     onEcho.length ? h("p", { class: "section-title" }, t("contacts.onEcho", { n: onEcho.length })) : null,
     onEcho.length ? h("ul", { class: "list" }, onEcho.map((c) => {
       const peer = c.people?.find((p) => !p.me);
@@ -1931,7 +1946,7 @@ function renderContacts() {
     others.length ? h("p", { class: "section-title" }, t("contacts.notYet", { n: others.length })) : null,
     others.length ? h("ul", { class: "list" }, others.slice(0, MAX).map((p) => row(p.name, p.tels[0] || p.emails[0], avatar(p.name, null), () => go({ name: "person", p })))) : null,
     others.length > MAX ? h("p", { class: "hint" }, t("contacts.tooMany", { n: others.length - MAX })) : null,
-    q && !onEcho.length && !invited.length && !others.length ? h("p", { class: "hint" }, t("contacts.none")) : null,
+    q && !onEcho.length && !invited.length && !others.length ? h("p", { class: "hint" }, t("contacts.none")) : null),
     tabBar("contacts"),
   ];
 }
@@ -1964,10 +1979,12 @@ function renderWrite() {
   const start = async (how, e) => {
     const msg = text.value.trim();
     if (!msg) { text.focus(); return; }
+    const label = e.target.textContent;
     e.target.disabled = true;
+    e.target.textContent = t("write.preparing"); // at once: the link takes a moment (keys, a relay)
     const contact = how === "sms" ? { name: p.name, tel: telSel?.value || p.tels[0] } : { name: p.name, email: mailSel?.value || p.emails[0] };
     const r = await client.createInvite({ label: p.name, contact, text: msg });
-    if (!r) { e.target.disabled = false; return; }
+    if (!r) { e.target.disabled = false; e.target.textContent = label; return; }
     await setLinkSent(r.id, false);
     const txt = inviteTexts(client.invites.find((i) => i.id === r.id));
     const href = how === "sms"
@@ -2051,7 +2068,7 @@ function renderGetApp() {
 // the offer goes to the browser directly).
 async function startHandoff(from) {
   const { fragment, id } = await client.startLink(t("handoff.appLabel"));
-  const web = from === "old" ? OLD_WEB : ECHO_WEB;
+  const web = from === "old" ? OLD_WEB : ECHO_WEB; // "first": the app's first launch, see above
   go({ name: "handoff", id, web });
   window.EchoAndroid?.openInBrowser(`${web}#l=${fragment}&h=1`);
 }
@@ -2065,8 +2082,9 @@ function renderHandoff() {
       h("p", { class: done ? "ok-text" : "hint pulse", role: "status" },
         done ? t("handoff.done") : link.status === "active" ? t("handoff.receiving") : t("handoff.waiting")),
       done
-        ? h("button", { class: "primary big", onclick: () => go({ name: "home" }) }, t("handoff.see"))
-        : h("button", { class: "text", onclick: () => window.EchoAndroid?.openInBrowser(`${view.web || ECHO_WEB}#l=${link.offer}&h=1`) }, t("handoff.reopen"))),
+        ? h("button", { class: "primary big", onclick: () => go(client.convs.length === 1 ? { name: "chat", id: client.convs[0].id } : { name: "home" }) }, t("handoff.see"))
+        : h("button", { class: "text", onclick: () => window.EchoAndroid?.openInBrowser(`${view.web || ECHO_WEB}#l=${link.offer}&h=1`) }, t("handoff.reopen")),
+      done || client.me ? null : h("button", { class: "text", onclick: () => go({ name: "home" }) }, t("handoff.skip"))),
   ];
 }
 
@@ -2096,6 +2114,8 @@ function viewHue() {
 function render() {
   // Keep what is being typed across re-renders triggered by incoming events (same screen only).
   const active = document.activeElement?.id;
+  let caret = null;
+  try { const a = document.activeElement; if (a && typeof a.selectionStart === "number") caret = [a.selectionStart, a.selectionEnd]; } catch {}
   const values = {};
   root.querySelectorAll("input[id]:not([type=checkbox]), textarea[id], select[id]").forEach((el) => { if (el.value) values[el.id] = el.value; });
   const before = lastViewKey;
@@ -2143,7 +2163,11 @@ function render() {
   lastViewKey = viewKey();
   if (lastViewKey !== before) return;
   for (const [id, v] of Object.entries(values)) { const el = document.getElementById(id); if (el && !el.value) el.value = v; }
-  if (active) document.getElementById(active)?.focus();
+  if (active) {
+    const el = document.getElementById(active);
+    el?.focus();
+    if (caret) try { el.setSelectionRange(...caret); } catch {} // focus() alone may put the caret at the start
+  }
 }
 
 // Re-render on data changes, except on the screens where the user is filling a form or sending links.
@@ -2663,14 +2687,21 @@ async function start() {
   if (client.prefs.notify && canNotify && Notification.permission === "granted") setTimeout(() => (client.tor ? disablePush() : enablePush()), 2000);
   try { botChecks = (await client.store.get("botChecks")) || {}; } catch {}
   await loadBook();
-  // In the app, "#handoff": opened from the browser's "I installed the app" button.
+  // In the app, "#handoff": opened from the browser's "I installed the app" button. "#handoff=none": the
+  // browser had nothing to hand over (its answer to the first-launch check below): start afresh.
   const handoffAsked = () => {
-    const m = inApp && location.hash.match(/^#handoff(?:=(old))?$/);
+    const m = inApp && location.hash.match(/^#handoff(?:=(old|none))?$/);
     if (!m) return false;
     history.replaceState(null, "", location.pathname);
+    if (m[1] === "none") { if (!client.me && view.name === "handoff") go({ name: "home" }); return true; }
     startHandoff(m[1]);
     return true;
   };
+  // First launch of the app, without a profile and not opened by a link: most people come from the
+  // browser's install screen and tapped "Open" in Android's installer. So the browser of this phone is
+  // asked at once for its conversations; with none, it sends straight back here (#handoff=none).
+  const firstLaunch = () => { try { if (localStorage.getItem("echo-first-check")) return false; localStorage.setItem("echo-first-check", "1"); return true; } catch { return false; } };
+  if (inApp && !client.me && !location.hash && firstLaunch()) startHandoff("first");
   window.addEventListener("hashchange", () => { if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && view.name === "chat") render(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (ui.sheet || ui.emoji || ui.panel)) { ui.sheet = null; ui.emoji = false; ui.panel = null; render(); } });
