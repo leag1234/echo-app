@@ -267,7 +267,7 @@ function renderOnboarding() {
       h("ul", { class: "perks" },
         h("li", {}, icon("lock"), t("common.e2e")),
         h("li", {}, icon("user-x"), t("welcome.perkNoAccount")),
-        h("li", {}, icon("package-x"), t("welcome.perkNoInstall")))),
+        inApp ? null : h("li", {}, icon("package-x"), t("welcome.perkNoInstall")))),
     form,
     other,
   ];
@@ -1942,7 +1942,7 @@ let installPrompt = window.echoInstallPrompt || null;
 window.addEventListener("echo-installable", () => { installPrompt = window.echoInstallPrompt; render(); });
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; render(); });
 window.addEventListener("appinstalled", () => { installPrompt = null; render(); });
-const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const installed = () => inApp || matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 function installCard() {
   if (installed()) return null;
   const notSafari = /CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent);
