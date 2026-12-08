@@ -1963,7 +1963,7 @@ function topBar() {
   if (ui.updateReady) return h("div", { class: "topbar", role: "status" },
     icon("rotate-ccw"), h("span", { class: "topbar-text" }, t("update.ready")),
     h("button", { class: "primary", onclick: () => location.reload() }, t("update.restart")));
-  if (!client?.me || installed() || ["join", "linknew", "linkconfirm"].includes(view.name)) return null;
+  if (!client?.me || installed() || androidBrowser || ["join", "linknew", "linkconfirm"].includes(view.name)) return null; // Android: the app is offered instead
   const how = isIOS ? (/CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent) ? t("install.iosSafari") : t("install.ios"))
     : /Android/.test(navigator.userAgent) ? t("install.android") : t("install.other");
   return h("div", { class: "topbar", role: "region", "aria-label": t("install.title") },
