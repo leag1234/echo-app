@@ -679,4 +679,5 @@ export default {
   "write.number": "Numéro",
   "write.address": "Adresse",
   "system.peerReadsLater": "{name} lira vos messages à sa prochaine ouverture d'Echo.",
+  "wall.again": "Elles n'y sont pas ? Les transférer à nouveau",
 };

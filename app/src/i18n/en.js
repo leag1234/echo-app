@@ -688,4 +688,5 @@ export default {
   "write.number": "Number",
   "write.address": "Address",
   "system.peerReadsLater": "{name} will read your messages next time they open Echo.",
+  "wall.again": "Not in the app? Transfer them again",
 };

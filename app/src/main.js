@@ -1925,7 +1925,9 @@ function renderWall() {
   if (moved) return [
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.doneTitle"))),
     h("section", { class: "card" }, h("p", {}, t("wall.doneText")),
-      h("a", { class: "button primary big", href: appIntent() }, t("wall.open"))),
+      h("a", { class: "button primary big", href: appIntent() }, t("wall.open")),
+      // The app was reinstalled (its data gone): this browser still links to it, so transfer again.
+      h("a", { class: "button text", href: appIntent("?handoff=1", true) }, t("wall.again"))),
   ];
   return [
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.title"))),
