@@ -220,7 +220,39 @@ function unverified(reason) {
   document.getElementById("go").onclick = go;
 }
 
+// Inside the Echo Android app: the code comes from the signed APK (no service worker needed to check
+// it). The app gives what its WebView lacks: the Share menu, the phone's contact picker, the contacts.
+async function bootAndroid() {
+  const A = window.EchoAndroid;
+  const calls = new Map();
+  let next = 1;
+  window.EchoAndroidDone = (id, json) => { const r = calls.get(id); calls.delete(id); r?.(json ? JSON.parse(json) : null); };
+  const call = (method, ...args) => new Promise((resolve) => { const id = next++; calls.set(id, resolve); A[method](id, ...args); });
+  // Defined on the object itself: the WebView has read-only "contacts" and "share" of its own.
+  const own = (name, value) => Object.defineProperty(navigator, name, { value, configurable: true });
+  own("share", async (data) => { A.share(String([data?.text, data?.url].filter(Boolean).join(" "))); });
+  own("contacts", {
+    getProperties: async () => ["name", "tel", "email"],
+    // One person, chosen in the phone's own contact picker. Shape of the Contact Picker API.
+    select: async () => {
+      const c = await call("pickContact");
+      return c ? [{ name: [c.name].filter(Boolean), tel: c.tels || [], email: c.emails || [] }] : [];
+    },
+  });
+  // Every contact, after the system's "Allow" (null if refused): [{ name, tels, emails }].
+  window.EchoContacts = { all: () => call("allContacts") };
+  window.OC_APP = "android";
+  try {
+    // The code hash, as the service worker computes it on the web: SHA-256 of manifest.json.
+    const buf = await (await fetch("manifest.json")).arrayBuffer();
+    window.OC_CODE_HASH = [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    window.OC_SIGNED = true;
+  } catch {}
+  await import("./src/main.js");
+}
+
 async function boot() {
+  if (window.EchoAndroid) return bootAndroid();
   if (!("serviceWorker" in navigator)) return unverified("no service worker");
   try {
     await navigator.serviceWorker.register("sw.js", { scope: "./" });

@@ -6,6 +6,7 @@ import { t, setLang, getLang, detectLang, locale, LANGS, formatLocale, hourCycle
 import { newVapid, PUSH_FORWARDERS, DIRECT_PUSH_HOSTS } from "./push.js";
 import { Calls, RINGTONE_NAMES, DEFAULT_RINGTONE, previewRingtone } from "./call.js";
 import { parseVCards } from "./vcard.js";
+import { Scanner, echoFragment, canScan } from "./scan.js";
 
 const params = new URLSearchParams(location.search);
 const profile = params.get("p") || "default"; // dev only: several identities in one browser
@@ -150,6 +151,14 @@ const sysText = (m) => (m.key ? t(m.key, m.params) : m.text);
 // Errors from store.js / media.js carry a key; others are shown as they are.
 const errText = (e) => (e?.key ? t(e.key, e.params) : String(e?.message || e));
 const ui = { seen: new Set(), shown: new Set(), celebrated: new Set(), status: new Map(), emoji: false, reply: new Map(), sheet: null, atBottom: true, unread: 0 };
+
+// Android app: the system back button goes back inside Echo (menu, then chats), then leaves the app.
+window.echoBack = () => {
+  if (ui.sheet) { ui.sheet = null; render(); return true; }
+  if (view.name === "home") return false;
+  go({ name: "home" });
+  return true;
+};
 
 // --- invite in the URL fragment ---------------------------------------------------------------
 function takeInviteFromUrl() {
@@ -600,6 +609,60 @@ function recordingBar() {
 }
 
 // Bottom panels: the "+" menu, a new poll, sharing a position, sending later.
+// --- views: scan a QR code (an invitation, or a new device to link) ------------------------------
+let scan = null; // { video, scanner, state: "starting" | "on" | "denied" | "nodecoder" | "error", wrong }
+function stopScan() { scan?.scanner.stop(); scan = null; }
+function openScanned(text) {
+  const frag = echoFragment(text);
+  if (!frag) return false;
+  stopScan();
+  buzz(20);
+  view = { name: "home" };
+  location.hash = frag; // handled like a link opened from outside (hashchange)
+  return true;
+}
+function renderScan() {
+  if (!scan) {
+    // The same video element is kept across re-renders: the stream keeps playing.
+    const video = document.createElement("video");
+    video.className = "scan-video";
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute("playsinline", "");
+    scan = { video, state: "starting", wrong: false };
+    const mine = scan;
+    scan.scanner = new Scanner((text) => {
+      if (openScanned(text)) return true;
+      if (scan === mine && !mine.wrong) { mine.wrong = true; render(); }
+      return false;
+    });
+    scan.scanner.start(video).then(() => { if (scan === mine) { mine.state = "on"; render(); } }, (e) => {
+      if (scan !== mine) return;
+      mine.state = e?.key === "scan.noDecoder" ? "nodecoder" : /NotAllowed|Security/.test(e?.name || "") ? "denied" : "error";
+      mine.scanner.stop();
+      render();
+    });
+  }
+  const failed = ["denied", "nodecoder", "error"].includes(scan.state);
+  const paste = h("input", { id: "scanpaste", type: "text", inputmode: "url", autocomplete: "off", placeholder: "https://…" });
+  const pasteNote = h("p", { class: "warn", role: "status", hidden: true }, t("scan.notEcho"));
+  return [
+    h("header", { class: "bar" }, back(), h("h1", {}, t("scan.title"))),
+    failed
+      ? h("p", { class: "notice" }, t(scan.state === "denied" ? "scan.denied" : scan.state === "nodecoder" ? "scan.noDecoder" : "scan.error"))
+      : h("div", { class: "scan-frame" }, scan.video, h("span", { class: "scan-aim", "aria-hidden": "true" })),
+    failed ? null : h("p", { class: scan.wrong ? "warn" : "hint", role: "status" },
+      scan.wrong ? t("scan.notEcho") : scan.state === "starting" ? t("scan.starting") : t("scan.aim")),
+    h("details", { class: "known", open: failed },
+      h("summary", {}, icon("chevron-right", "inline chev"), t("scan.pasteLabel")),
+      h("form", { class: "scan-paste", onsubmit: (e) => {
+        e.preventDefault();
+        if (!openScanned(paste.value)) pasteNote.hidden = false;
+      } }, paste, h("button", { type: "submit" }, t("scan.open"))),
+      pasteNote),
+  ];
+}
+
 function renderPanel() {
   const p = ui.panel;
   if (!p) { ui.panelShown = false; return null; }
@@ -976,6 +1039,7 @@ function renderHome() {
       h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, client.me.avatar, { small: true })),
       h("h1", { class: "t-title-l" }, t("home.title")),
       client.tor ? h("span", { class: "tor-badge t-label", title: t("tor.badgeTitle") }, icon("shield"), "Tor") : null,
+      canScan() ? h("button", { class: "icon-btn", "aria-label": t("scan.title"), title: t("scan.title"), onclick: () => go({ name: "scan" }) }, icon("qr-code")) : null,
       h("button", { class: "icon-btn", "aria-label": t("home.newGroup"), title: t("home.newGroup"), onclick: () => go({ name: "newgroup" }) }, icon("users"))),
     !empty && notifSuggestion(),
     empty
@@ -1645,7 +1709,7 @@ const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify"];
 const VIEWS = {
   home: renderHome, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
-  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, botinfo: renderBotInfo, about: renderAbout,
+  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, botinfo: renderBotInfo, about: renderAbout,
 };
 
 let lastViewKey = "";
@@ -1664,6 +1728,7 @@ function render() {
   const before = lastViewKey;
   const oldList = root.querySelector(".messages");
   ui.atBottom = !oldList || lastViewKey !== viewKey() || oldList.scrollHeight - oldList.scrollTop - oldList.clientHeight < 80;
+  if (scan && view.name !== "scan") stopScan(); // leaving the scanner turns the camera off
   const pending = takeInviteFromUrl();
   let content;
   if (pending && view.name !== "chat" && !(view.name === "join" && view.invite?.s === pending.s)) view = { name: "join", invite: pending };
@@ -1778,7 +1843,9 @@ function renderSecurity() {
             } }, l.status === "active" ? t("settings.removeDevice") : t("common.cancel")))))
         : h("p", { class: "hint" }, t("settings.noDevices")),
       h("p", {}, t("settings.devicesHow")),
-      h("button", { onclick: () => go({ name: "linknew" }) }, t("settings.showCode")),
+      h("div", { class: "actions" },
+        canScan() ? h("button", { class: "primary", onclick: () => go({ name: "scan" }) }, icon("qr-code", "inline"), t("settings.scanCode")) : null,
+        h("button", { onclick: () => go({ name: "linknew" }) }, t("settings.showCode"))),
       h("p", { class: "hint" }, t("settings.devicesHint"))),
     h("section", { class: "card" },
       h("p", { class: "section-title" }, t("settings.keysTitle")),
