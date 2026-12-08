@@ -193,6 +193,15 @@ export default {
 
   "pending.notOpened": "{name} 尚未打开你的链接。你可以继续写：对方打开后，所有消息都会送达。",
   "pending.resend": "重新发送链接",
+  "chat.withLink": "链接打开后即可阅读",
+  "pending.notSentTitle": "尚未发送",
+  "pending.notSentSms": "你给 {name} 的短信已在短信应用中准备好，但只有在那里点击“发送”后才会发出：Echo 无法替你发送。",
+  "pending.notSentMail": "你给 {name} 的邮件已在邮件应用中准备好，但只有在那里点击“发送”后才会发出：Echo 无法替你发送。",
+  "pending.notSentOther": "给 {name} 的链接还没有发出：请发送它，Echo 无法替你发送。",
+  "pending.openSms": "打开短信",
+  "pending.openMail": "打开邮件",
+  "pending.sendLink": "发送链接",
+  "pending.sentIt": "已发送",
 
   // --- groups -----------------------------------------------------------------------------------
   "group.nameLabel": "群组名称",

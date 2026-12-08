@@ -193,6 +193,15 @@ export default {
 
   "pending.notOpened": "{name} n'a pas encore ouvert votre lien. Continuez d'écrire si vous voulez : tout partira dès l'ouverture.",
   "pending.resend": "Renvoyer le lien",
+  "chat.withLink": "Sera lu à l'ouverture du lien",
+  "pending.notSentTitle": "Pas encore envoyé",
+  "pending.notSentSms": "Votre SMS à {name} est prêt dans votre app de SMS, mais il ne part que quand vous appuyez sur Envoyer, là-bas : Echo ne peut pas l'envoyer à votre place.",
+  "pending.notSentMail": "Votre email à {name} est prêt dans votre app de mail, mais il ne part que quand vous appuyez sur Envoyer, là-bas : Echo ne peut pas l'envoyer à votre place.",
+  "pending.notSentOther": "Le lien pour {name} n'est pas encore parti : envoyez-le, Echo ne peut pas le faire à votre place.",
+  "pending.openSms": "Ouvrir le SMS",
+  "pending.openMail": "Ouvrir l'email",
+  "pending.sendLink": "Envoyer le lien",
+  "pending.sentIt": "C'est envoyé",
 
   // --- groups -----------------------------------------------------------------------------------
   "group.nameLabel": "Nom du groupe",

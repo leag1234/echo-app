@@ -192,6 +192,15 @@ export default {
 
   "pending.notOpened": "{name} heeft je link nog niet geopend. Schrijf gerust verder: alles wordt verstuurd zodra de link is geopend.",
   "pending.resend": "Link opnieuw sturen",
+  "chat.withLink": "Wordt gelezen zodra de link wordt geopend",
+  "pending.notSentTitle": "Nog niet verstuurd",
+  "pending.notSentSms": "Je sms aan {name} staat klaar in je sms-app, maar gaat pas weg als je daar op Versturen tikt: Echo kan hem niet voor je versturen.",
+  "pending.notSentMail": "Je e-mail aan {name} staat klaar in je mailapp, maar gaat pas weg als je daar op Versturen tikt: Echo kan hem niet voor je versturen.",
+  "pending.notSentOther": "De link voor {name} is nog niet weg: verstuur hem, Echo kan dat niet voor je doen.",
+  "pending.openSms": "Sms openen",
+  "pending.openMail": "E-mail openen",
+  "pending.sendLink": "Link versturen",
+  "pending.sentIt": "Is verstuurd",
 
   // --- groups -----------------------------------------------------------------------------------
   "group.nameLabel": "Groepsnaam",

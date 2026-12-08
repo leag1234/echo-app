@@ -200,6 +200,15 @@ export default {
 
   "pending.notOpened": "{name} hasn't opened your link yet. Keep writing if you like: everything will be sent once they open it.",
   "pending.resend": "Send the link again",
+  "chat.withLink": "Read when the link is opened",
+  "pending.notSentTitle": "Not sent yet",
+  "pending.notSentSms": "Your text to {name} is ready in your messaging app, but it only goes when you tap Send there: Echo cannot send it for you.",
+  "pending.notSentMail": "Your email to {name} is ready in your mail app, but it only goes when you tap Send there: Echo cannot send it for you.",
+  "pending.notSentOther": "The link for {name} has not gone yet: send it, Echo cannot do it for you.",
+  "pending.openSms": "Open the text",
+  "pending.openMail": "Open the email",
+  "pending.sendLink": "Send the link",
+  "pending.sentIt": "It's sent",
 
   // --- groups -----------------------------------------------------------------------------------
   "group.nameLabel": "Group name",

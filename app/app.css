@@ -177,6 +177,7 @@ fieldset.people legend { font-weight: 600; padding: 0; float: left; width: 100%;
 .row-sub { flex: 1; min-width: 0; color: var(--text-muted); font-size: var(--fs-body-s); line-height: var(--lh-body-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-sub .ticks { margin-right: var(--space-1); }
 .row.unread .row-sub { color: var(--text); font-weight: 600; }
+.row-sub.warn { color: var(--text); font-weight: 600; } /* an invitation whose SMS or email has not gone yet */
 .row.unread .row-time { color: var(--primary); font-weight: 600; }
 .count { flex: none; background: var(--accent); color: var(--on-accent); border-radius: var(--radius-full); min-width: 1.375rem; height: 1.375rem; padding: 0 0.4rem; font-size: var(--fs-label); font-weight: 700; display: grid; place-items: center; }
 .fab {
@@ -425,6 +426,10 @@ video.att-img { width: min(100%, 18rem); }
 .qr-fg { fill: black; }
 .notice { background: var(--warning-bg); color: var(--on-warning); border-radius: var(--radius-m); padding: var(--space-3) var(--space-4); margin-bottom: var(--space-3); display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--fs-body-s); }
 .notice .link { color: var(--on-warning); }
+/* A waiting conversation whose SMS or email has not gone yet: said plainly, under the message. */
+.not-sent { list-style: none; align-self: stretch; background: var(--warning-bg); color: var(--on-warning); border-radius: var(--radius-m); padding: var(--space-3) var(--space-4); margin: var(--space-2) 0; display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--fs-body-s); line-height: var(--lh-body-s); }
+.not-sent .row-title { display: flex; align-items: center; gap: var(--space-1); }
+.not-sent .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .warn { color: var(--danger); }
 .ok-text { color: var(--primary); font-weight: 600; display: flex; align-items: center; }
 .pulse { font-weight: 600; animation: sealing 1.6s ease-in-out infinite; }

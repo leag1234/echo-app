@@ -263,6 +263,21 @@ function intlPhone(tel) {
   return `+${code}${raw}`;
 }
 
+// The SMS or email carrying an invitation's link, ready in the person's app; null when the contact has
+// both a number and an address, or neither (then the send screen offers the ways).
+function linkHref(rec) {
+  const c = rec.contact || {}, txt = inviteTexts(rec);
+  if (c.tel && !c.email) return { how: "sms", href: `sms:${c.tel}${isIOS ? "&" : "?"}body=${encodeURIComponent(txt.sms)}`, text: txt.sms };
+  if (c.email && !c.tel) return { how: "mail", href: `mailto:${encodeURIComponent(c.email)}?subject=${encodeURIComponent(txt.subject)}&body=${encodeURIComponent(txt.mail)}` };
+  return null;
+}
+// Echo cannot send an SMS or email itself: until the person says the link went, the waiting conversation
+// says it has not ("linkSent: false", set when the invitation is made here).
+async function setLinkSent(ids, sent) {
+  for (const id of [ids].flat()) { const rec = client.invites.find((i) => i.id === id); if (rec) rec.linkSent = sent; }
+  await client.save();
+}
+
 // --- views: first contact ---------------------------------------------------------------
 function renderOnboarding() {
   const input = h("input", { id: "name", autocomplete: "given-name", placeholder: t("welcome.namePlaceholder"), maxlength: 40, required: true });
@@ -421,6 +436,8 @@ function ticks(m) {
   if (m.status === "sending" || m.status === "uploading") return h("span", { class: "ticks sealing", role: "img", "aria-label": t("chat.sending"), title: t("chat.sending") }, icon("seal-ring"));
   if (m.status === "failed") return h("span", { class: "ticks fail", role: "img", "aria-label": t("chat.notSent"), title: m.error || t("chat.notSent") }, icon("triangle-alert"));
   if (m.status === "queued") return h("span", { class: "ticks", role: "img", "aria-label": t("chat.queued"), title: t("chat.queued") }, icon("clock"));
+  // The first message of an invitation: read when the link is opened, so not "sent" in the usual sense.
+  if (m.status === "link") return h("span", { class: "ticks", role: "img", "aria-label": t("chat.withLink"), title: t("chat.withLink") }, icon("clock"));
   if (m.status === "undelivered") return h("span", { class: "ticks fail", role: "img", "aria-label": t("strict.notDelivered"), title: t("strict.notDelivered") }, icon("triangle-alert"));
   const read = m.delivery === "r", got = read || m.delivery === "d";
   const stamp = (prev === "sending" || prev === "uploading") && !reducedMotion();
@@ -1105,7 +1122,8 @@ function renderHome() {
         avatar(i.label, null, { pending: true }),
         h("span", { class: "row-main" },
           h("span", { class: "row-top" }, h("span", { class: "row-title" }, i.label || t("default.invitation")), h("span", { class: "row-time" }, fmtWhen(i.created))),
-          h("span", { class: "row-sub" }, icon("clock", "inline"), t("home.notOpened")))))),
+          i.linkSent === false ? h("span", { class: "row-sub warn" }, icon("triangle-alert", "inline"), t("pending.notSentTitle"))
+            : h("span", { class: "row-sub" }, icon("clock", "inline"), t("home.notOpened")))))),
       waiting.map((j) => h("li", {}, h("button", { class: "row muted", onclick: () => go({ name: "join", joinId: j.id }) },
         avatar(j.inviterName, j.hello?.a),
         h("span", { class: "row-main" },
@@ -1195,6 +1213,7 @@ function renderCompose() {
       const r = await client.createInvite({ label: p.name || p.tel || p.email, contact: p, text: text.value.trim() || undefined, groupConvId: group?.id });
       if (r) ids.push(r.id);
     }
+    await setLinkSent(ids, false);
     go({ name: "send", ids, after: group ? { name: "chat", id: group.id } : { name: "pending", id: ids[0] } });
   } },
     canPick ? h("button", { type: "button", class: "primary", onclick: pick }, icon("users", "inline"), t("compose.pickContact")) : null,
@@ -1275,8 +1294,20 @@ function renderSend() {
       ? t(canShare ? "send.hintPick" : "send.hintPickNoShare")
       : recs.length > 1 ? t("send.hintMany") : t("send.hintOne")),
     ...cards,
-    h("button", { type: "button", class: "primary", onclick: () => go(view.after || { name: "home" }) }, t("common.done")),
+    h("button", { type: "button", class: "primary", onclick: async () => { await setLinkSent(recs.map((r) => r.id), true); go(view.after || { name: "home" }); } }, t("common.done")),
   ];
+}
+
+function notSentCard(rec) {
+  const way = linkHref(rec);
+  return h("li", { class: "not-sent", role: "status" },
+    h("p", { class: "row-title" }, icon("triangle-alert", "inline"), t("pending.notSentTitle")),
+    h("p", {}, t(way?.how === "sms" ? "pending.notSentSms" : way?.how === "mail" ? "pending.notSentMail" : "pending.notSentOther", { name: rec.label })),
+    h("div", { class: "actions" },
+      way ? h("a", { class: "button primary", href: way.href, onclick: () => { if (way.text) navigator.clipboard?.writeText(way.text).catch(() => {}); } },
+        t(way.how === "sms" ? "pending.openSms" : "pending.openMail"))
+        : h("button", { class: "primary", onclick: () => go({ name: "send", ids: [rec.id], after: { name: "pending", id: rec.id } }) }, t("pending.sendLink")),
+      h("button", { onclick: async () => { await setLinkSent(rec.id, true); render(); } }, t("pending.sentIt"))));
 }
 
 // A message written to someone who has not opened the link yet.
@@ -1287,12 +1318,13 @@ function renderPending() {
   return [
     h("header", { class: "bar chat-bar" }, back(),
       h("span", { class: "title-button static" }, avatar(rec.label, null, { small: true }),
-        h("span", { class: "tb-text" }, h("span", { class: "title" }, rec.label), h("span", { class: "hint" }, t("home.notOpened"))))),
+        h("span", { class: "tb-text" }, h("span", { class: "title" }, rec.label), h("span", { class: "hint" }, t(rec.linkSent === false ? "pending.notSentTitle" : "home.notOpened"))))),
     messageList([
-      h("li", { class: "system" }, `${t("pending.notOpened", { name: rec.label })} `,
+      rec.linkSent === false ? null : h("li", { class: "system" }, `${t("pending.notOpened", { name: rec.label })} `,
         h("button", { class: "link", onclick: () => go({ name: "send", ids: [rec.id], after: { name: "pending", id: rec.id } }) }, t("pending.resend"))),
       ...(rec.outbox || []),
-    ], { peerLabel: rec.label }),
+      rec.linkSent === false ? notSentCard(rec) : null,
+    ].filter(Boolean), { peerLabel: rec.label }),
     composer((text) => client.queueMessage({ inviteId: rec.id }, text)),
   ];
 }
@@ -1895,7 +1927,7 @@ function renderContacts() {
         c.verified ? h("span", { class: "verified-tag", title: t("contacts.verified") }, icon("shield-check")) : null);
     })) : null,
     invited.length ? h("p", { class: "section-title" }, t("contacts.invited", { n: invited.length })) : null,
-    invited.length ? h("ul", { class: "list" }, invited.map((i) => row(i.label || t("default.invitation"), t("home.notOpened"), avatar(i.label, null, { pending: true }), () => go({ name: "pending", id: i.id })))) : null,
+    invited.length ? h("ul", { class: "list" }, invited.map((i) => row(i.label || t("default.invitation"), t(i.linkSent === false ? "pending.notSentTitle" : "home.notOpened"), avatar(i.label, null, { pending: true }), () => go({ name: "pending", id: i.id })))) : null,
     others.length ? h("p", { class: "section-title" }, t("contacts.notYet", { n: others.length })) : null,
     others.length ? h("ul", { class: "list" }, others.slice(0, MAX).map((p) => row(p.name, p.tels[0] || p.emails[0], avatar(p.name, null), () => go({ name: "person", p })))) : null,
     others.length > MAX ? h("p", { class: "hint" }, t("contacts.tooMany", { n: others.length - MAX })) : null,
@@ -1936,6 +1968,7 @@ function renderWrite() {
     const contact = how === "sms" ? { name: p.name, tel: telSel?.value || p.tels[0] } : { name: p.name, email: mailSel?.value || p.emails[0] };
     const r = await client.createInvite({ label: p.name, contact, text: msg });
     if (!r) { e.target.disabled = false; return; }
+    await setLinkSent(r.id, false);
     const txt = inviteTexts(client.invites.find((i) => i.id === r.id));
     const href = how === "sms"
       ? `sms:${contact.tel}${isIOS ? "&" : "?"}body=${encodeURIComponent(txt.sms)}`
