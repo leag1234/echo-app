@@ -39,6 +39,15 @@ const back = (v = { name: "home" }) => h("button", { class: "back icon-btn", "ar
 const convTitle = (c) => (c.kind === "group" ? c.name : c.label || c.peerName);
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 const canShare = typeof navigator.share === "function";
+// The Echo Android app, and the website it comes from (links opened outside the app point there).
+const inApp = window.OC_APP === "android";
+const androidBrowser = /Android/.test(navigator.userAgent) && !inApp;
+const ECHO_WEB = "https://leag1234.github.io/echo-app/app/";
+const APP_PACKAGE = "io.github.leag1234.echo";
+const APK_URL = new URL("../echo.apk", ECHO_WEB).href;
+const STORE_LISTED = false; // the store button appears once the app is in a store (App Lounge, F-Droid)
+// Opens the app if installed (it then fetches the conversations from this browser), else the APK.
+const appIntent = (query = "") => `intent://leag1234.github.io/echo-app/app/${query}#Intent;scheme=https;package=${APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(APK_URL)};end`;
 const mobile = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || isIOS;
 // Some browsers announce the contact picker but cannot open it (the /e/OS browser: "Unable to open a
 // contact selector"): after such a failure, remembered on this device, the button is no longer shown.
@@ -178,13 +187,15 @@ const forgetUrlInvite = () => { try { sessionStorage.removeItem(INVITE_KEY); } c
 function takeLinkFromUrl() {
   const m = location.hash.match(/[#&]l=([A-Za-z0-9_-]+)/);
   if (m) {
-    try { sessionStorage.setItem(LINK_KEY, m[1]); } catch {}
+    try { sessionStorage.setItem(LINK_KEY, m[1]); sessionStorage.setItem(`${LINK_KEY}-h`, /[#&]h=1/.test(location.hash) ? "1" : ""); } catch {}
     history.replaceState(null, "", location.pathname + location.search);
   }
   let raw = null;
   try { raw = sessionStorage.getItem(LINK_KEY); } catch {}
   if (!raw) return null;
-  try { return decodeLinkOffer(raw); } catch (e) { notices.push(errText(e)); forgetUrlLink(); return null; }
+  let handoff = false;
+  try { handoff = sessionStorage.getItem(`${LINK_KEY}-h`) === "1"; } catch {}
+  try { return { ...decodeLinkOffer(raw), handoff }; } catch (e) { notices.push(errText(e)); forgetUrlLink(); return null; }
 }
 const forgetUrlLink = () => { try { sessionStorage.removeItem(LINK_KEY); } catch {} };
 const defaultDeviceLabel = () => (/iPad|Tablet/.test(navigator.userAgent) ? t("link.deviceTablet") : /Android|iPhone|Mobile/.test(navigator.userAgent) ? t("link.devicePhone") : t("link.deviceComputer"));
@@ -244,6 +255,8 @@ function renderOnboarding() {
     h("p", { class: "hint" }, t("welcome.nameHint")),
   );
   const other = h("section", { class: "card soft" },
+    inApp ? h("p", {}, t("handoff.startIntro")) : null,
+    inApp ? h("button", { class: "primary", onclick: () => startHandoff() }, t("handoff.start")) : null,
     h("p", {}, t("welcome.otherDevice")),
     h("button", { onclick: () => go({ name: "linknew" }) }, t("welcome.recover")));
   return [
@@ -1676,6 +1689,23 @@ function renderLinkConfirm() {
         h("button", { class: "primary", onclick: () => go({ name: "home" }) }, t("common.done"))),
     ];
   }
+  if (offer.handoff) return [
+    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
+    h("section", { class: "card" },
+      h("p", {}, t("handoff.intro")),
+      h("p", { class: "warn" }, t("handoff.warn")),
+      h("button", { class: "primary big", onclick: async (e) => {
+        e.target.disabled = true;
+        e.target.textContent = t("link.sending");
+        try {
+          await client.acceptLink(offer, t("handoff.browserLabel"), { handoff: true });
+          forgetUrlLink();
+          go({ name: "home" }); // the install screen, now saying it is done
+          setTimeout(() => { location.href = appIntent(); }, 1200); // back to the app
+        } catch (x) { e.target.disabled = false; e.target.textContent = t("handoff.confirm"); notices.push(errText(x)); render(); }
+      } }, t("handoff.confirm")),
+      h("button", { class: "text", onclick: () => { forgetUrlLink(); go({ name: "home" }); } }, t("common.cancel"))),
+  ];
   const input = h("input", { id: "mylabel", maxlength: 30, value: defaultDeviceLabel() });
   return [
     h("header", { class: "bar" }, h("h1", {}, t("link.confirmTitle", { device: offer.d }))),
@@ -1697,6 +1727,54 @@ function renderLinkConfirm() {
   ];
 }
 
+// --- Android: the browser hands over to the Echo app -----------------------------------------------
+// In an Android browser, once the person has written (a reply, an invitation): Echo continues in the
+// app only (contacts, reliable notifications). The conversations follow through a device link.
+const needsApp = () => androidBrowser && client.me && !client.tor
+  && (client.convs.length || client.joins.length || client.invites.length || client.links.some((l) => l.handoff));
+function renderWall() {
+  const moved = client.links.some((l) => l.handoff && l.status === "active");
+  if (moved) return [
+    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.doneTitle"))),
+    h("section", { class: "card" }, h("p", {}, t("wall.doneText")),
+      h("a", { class: "button primary big", href: appIntent() }, t("wall.open"))),
+  ];
+  return [
+    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.title"))),
+    h("section", { class: "card" },
+      h("p", {}, t(client.joins.length || client.convs.length ? "wall.textReplied" : "wall.text")),
+      h("a", { class: "button primary big", href: APK_URL, download: "echo.apk" }, icon("smartphone", "inline"), t("wall.install")),
+      h("p", { class: "hint" }, t("wall.installHint")),
+      STORE_LISTED ? h("a", { class: "button", href: `market://details?id=${APP_PACKAGE}` }, t("wall.store")) : null,
+      h("a", { class: "button", href: appIntent("?handoff=1") }, t("wall.continue")),
+      h("p", { class: "hint" }, t("wall.continueHint"))),
+  ];
+}
+
+// In the app: take the conversations from the browser of this phone (a device link, without QR code:
+// the offer goes to the browser directly).
+async function startHandoff() {
+  const { fragment, id } = await client.startLink(t("handoff.appLabel"));
+  go({ name: "handoff", id });
+  window.EchoAndroid?.openInBrowser(`${ECHO_WEB}#l=${fragment}&h=1`);
+}
+function renderHandoff() {
+  const link = client.links.find((l) => l.id === view.id);
+  if (!link) return go({ name: "home" });
+  const got = client.joins.length + client.convs.length;
+  const pending = link.pending?.length || 0;
+  const done = link.status === "active" && got > 0 && !pending;
+  return [
+    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
+    h("section", { class: "card" },
+      h("p", { class: done ? "ok-text" : "hint pulse", role: "status" },
+        done ? t("handoff.done") : link.status === "active" ? t("handoff.receiving") : t("handoff.waiting")),
+      done
+        ? h("button", { class: "primary big", onclick: () => go({ name: "home" }) }, t("handoff.see"))
+        : h("button", { class: "text", onclick: () => window.EchoAndroid?.openInBrowser(`${ECHO_WEB}#l=${link.offer}&h=1`) }, t("handoff.reopen"))),
+  ];
+}
+
 function renderFooter() {
   const open = relayStatus.filter((r) => r.state === "open").length;
   const offline = relayStatus.length > 0 && open === 0 && Date.now() - startedAt > 6000;
@@ -1709,7 +1787,7 @@ const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify"];
 const VIEWS = {
   home: renderHome, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
-  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, botinfo: renderBotInfo, about: renderAbout,
+  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, botinfo: renderBotInfo, about: renderAbout,
 };
 
 let lastViewKey = "";
@@ -1736,7 +1814,9 @@ function render() {
   if (linkOffer && !(view.name === "linkconfirm" && view.offer?.s === linkOffer.s)) view = { name: "linkconfirm", offer: linkOffer };
   let mainClass = `view-${view.name}`;
   try {
-    if (!client.me && !["join", "linknew", "linkconfirm"].includes(view.name)) content = renderOnboarding();
+    if (!client.me && !["join", "linknew", "linkconfirm", "handoff"].includes(view.name)) content = renderOnboarding();
+    // A new invitation can always be read and answered here; then the install screen.
+    else if (needsApp() && view.name !== "linkconfirm" && !(view.name === "join" && view.invite && !client.joins.some((j) => b64u.enc(j.secret) === view.invite.s))) content = renderWall();
     else content = (VIEWS[view.name] || renderHome)();
     // Wide screen: the conversation list stays on the left, the open conversation on the right.
     if (content !== undefined && client.me && wide.matches && SPLIT_VIEWS.includes(view.name)) {
@@ -2158,11 +2238,19 @@ async function start() {
   navigator.serviceWorker?.controller?.postMessage({ type: "notify-text", text: t("notify.newMessage") });
   if (client.prefs.notify && canNotify && Notification.permission === "granted") setTimeout(() => (client.tor ? disablePush() : enablePush()), 2000);
   try { botChecks = (await client.store.get("botChecks")) || {}; } catch {}
-  window.addEventListener("hashchange", () => { if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
+  // In the app, "#handoff": opened from the browser's "I installed the app" button.
+  const handoffAsked = () => {
+    if (!inApp || location.hash !== "#handoff") return false;
+    history.replaceState(null, "", location.pathname);
+    startHandoff();
+    return true;
+  };
+  window.addEventListener("hashchange", () => { if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && view.name === "chat") render(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (ui.sheet || ui.emoji || ui.panel)) { ui.sheet = null; ui.emoji = false; ui.panel = null; render(); } });
   render();
   takeShared();
+  handoffAsked();
   resumeLive();
 }
 

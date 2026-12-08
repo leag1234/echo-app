@@ -913,7 +913,8 @@ export class Client {
   }
 
   // Existing device, after the user confirmed: open the channel and share every conversation.
-  async acceptLink(offer, myLabel) {
+  // handoff: moving to the Echo app on this same phone (invitations still waiting move too).
+  async acceptLink(offer, myLabel, { handoff = false } = {}) {
     return this.enqueue(async () => {
       const existing = this.links.find((l) => b64u.enc(l.s) === offer.s);
       if (existing) return existing;
@@ -927,9 +928,43 @@ export class Client {
       await this.save();
       await this.resubscribe();
       await this.shareConvs(link, this.convs);
+      if (handoff) { link.handoff = true; await this.handOverJoins(link); }
       await this.save();
       return link;
     });
+  }
+
+  // Moving to the Android app on the same phone: invitations accepted here whose conversation is not
+  // open yet (the inviter's Echo has not come by) go to the app with their keys. Moved, not copied:
+  // one KeyPackage must be used by one device only. Kept here if no relay took the message.
+  async handOverJoins(link) {
+    const moving = this.joins.filter((j) => j.status === "waiting");
+    if (!moving.length) return;
+    const enc = (j) => ({ ...j, secret: b64(j.secret), kp: b64(j.kp), priv: b64(j.priv) });
+    const res = await this.publishLink(link, { t: "joins", joins: moving.map(enc) });
+    if (!res?.some((r) => r.ok)) throw new Error(this.t("error.handoffFailed"));
+    this.joins = this.joins.filter((j) => !moving.includes(j));
+    link.movedJoins = moving.length;
+    await this.resubscribe();
+  }
+
+  // New device (the app): invitations moved from the browser of the same phone.
+  async onLinkJoins(link, body) {
+    if (link.role !== "new") return;
+    const bytes = (v) => { try { return typeof v === "string" ? unb64(v) : null; } catch { return null; } };
+    const hosts = (rs) => (Array.isArray(rs) ? rs.filter((u) => KNOWN_RELAYS.includes(u)) : []);
+    for (const j of Array.isArray(body.joins) ? body.joins.slice(0, 50) : []) {
+      if (typeof j?.id !== "string" || !/^[0-9a-f]{32}$/.test(j.welcomeTag) || !/^[0-9a-f]{32}$/.test(j.helloTag)) continue;
+      const secret = bytes(j.secret), kp = bytes(j.kp), priv = bytes(j.priv);
+      if (!secret || !kp || !priv || this.joins.some((x) => x.welcomeTag === j.welcomeTag)) continue;
+      this.joins.push({
+        ...j, secret, kp, priv, status: "waiting", movedFrom: link.label,
+        relays: hosts(j.relays).length ? hosts(j.relays) : this.relaysNow(),
+        outbox: Array.isArray(j.outbox) ? j.outbox.filter((m) => m && typeof m.text === "string").slice(0, 100) : [],
+      });
+    }
+    await this.save();
+    await this.resubscribe();
   }
 
   async publishLink(link, body, e) {
@@ -1001,6 +1036,7 @@ export class Client {
     let body;
     try { body = await unseal(link.key, "link", env.b); } catch { return; }
     if (body?.t === "share") await this.onLinkShare(link, body);
+    if (body?.t === "joins") await this.onLinkJoins(link, body);
   }
 
   async onLinkShare(link, body) {
