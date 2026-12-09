@@ -272,8 +272,18 @@ function linkHref(rec) {
   if (c.email && !c.tel) return { how: "mail", href: `mailto:${encodeURIComponent(c.email)}?subject=${encodeURIComponent(txt.subject)}&body=${encodeURIComponent(txt.mail)}` };
   return null;
 }
-// Echo cannot send an SMS or email itself: until the person says the link went, the waiting conversation
-// says it has not ("linkSent: false", set when the invitation is made here).
+// In the Android app, Echo sends the invitation SMS itself (window.EchoSms, MainActivity.sendSms): the
+// person stays here and Echo knows it went. Refused, or in a browser: the SMS app opens, as before.
+const canSendSms = () => inApp && !!window.EchoSms;
+async function sendInviteSms(rec, tel) { // "sent", "denied" (open the SMS app instead) or "failed"
+  const r = await window.EchoSms.send(tel, inviteTexts(rec).sms);
+  if (r?.ok) { await setLinkSent(rec.id, true); return "sent"; }
+  if (r?.reason === "denied") return "denied";
+  notices.push(t("sms.failed", { error: r?.error || r?.reason || "?" }));
+  return "failed";
+}
+// Otherwise Echo cannot send an SMS or email itself: until the person says the link went, the waiting
+// conversation says it has not ("linkSent: false", set when the invitation is made here).
 async function setLinkSent(ids, sent) {
   for (const id of [ids].flat()) { const rec = client.invites.find((i) => i.id === id); if (rec) rec.linkSent = sent; }
   await client.save();
@@ -1273,7 +1283,14 @@ function renderSend() {
           try { await navigator.clipboard.writeText(txt.sms); signalCopied.hidden = false; } catch {}
           mark();
         } }, t("send.signal")) : null,
-        smsHere ? h("a", { class: `button${desk ? "" : " primary"}`, href: smsHref, onclick: () => { copy(); mark(); } }, t("send.sms", { tel })) : null,
+        smsHere && canSendSms() ? h("button", { type: "button", class: "button primary", onclick: async (ev) => {
+          const b = ev.currentTarget; b.disabled = true; b.textContent = t("sms.sending");
+          const res = await sendInviteSms(rec, tel);
+          if (res === "sent") { mark(); b.textContent = t("sms.sent"); return; }
+          b.disabled = false; b.textContent = t("send.sms", { tel });
+          if (res === "denied") { copy(); location.href = smsHref; } else render();
+        } }, t("send.sms", { tel }))
+        : smsHere ? h("a", { class: `button${desk ? "" : " primary"}`, href: smsHref, onclick: () => { copy(); mark(); } }, t("send.sms", { tel })) : null,
         mail ? h("a", { class: `button${(desk ? deskMain === "mail" : !tel) ? " primary" : ""}`, href: mailHref, onclick: mark }, t("send.email", { email: mail })) : null,
         // No number or address: the person is chosen in the app picked from the Share menu.
         canShare ? h("button", { type: "button", class: tel || mail || desk ? "button" : "button primary big", onclick: async () => {
@@ -1299,11 +1316,17 @@ function renderSend() {
 
 function notSentCard(rec) {
   const way = linkHref(rec);
+  const direct = way?.how === "sms" && canSendSms();
   return h("li", { class: "not-sent", role: "status" },
     h("p", { class: "row-title" }, icon("triangle-alert", "inline"), t("pending.notSentTitle")),
-    h("p", {}, t(way?.how === "sms" ? "pending.notSentSms" : way?.how === "mail" ? "pending.notSentMail" : "pending.notSentOther", { name: rec.label })),
+    h("p", {}, t(direct ? "pending.notSentSmsApp" : way?.how === "sms" ? "pending.notSentSms" : way?.how === "mail" ? "pending.notSentMail" : "pending.notSentOther", { name: rec.label })),
     h("div", { class: "actions" },
-      way ? h("a", { class: "button primary", href: way.href, onclick: () => { if (way.text) navigator.clipboard?.writeText(way.text).catch(() => {}); } },
+      direct ? h("button", { class: "primary", onclick: async (ev) => {
+        ev.currentTarget.disabled = true; ev.currentTarget.textContent = t("sms.sending");
+        if ((await sendInviteSms(rec, rec.contact.tel)) === "denied") location.href = way.href;
+        render();
+      } }, t("pending.sendSms"))
+      : way ? h("a", { class: "button primary", href: way.href, onclick: () => { if (way.text) navigator.clipboard?.writeText(way.text).catch(() => {}); } },
         t(way.how === "sms" ? "pending.openSms" : "pending.openMail"))
         : h("button", { class: "primary", onclick: () => go({ name: "send", ids: [rec.id], after: { name: "pending", id: rec.id } }) }, t("pending.sendLink")),
       h("button", { onclick: async () => { await setLinkSent(rec.id, true); render(); } }, t("pending.sentIt"))));
@@ -1990,6 +2013,10 @@ function renderWrite() {
     const r = await client.createInvite({ label: p.name, contact, text: msg });
     if (!r) { e.target.disabled = false; e.target.textContent = label; return; }
     await setLinkSent(r.id, false);
+    if (how === "sms" && canSendSms()) {
+      e.target.textContent = t("sms.sending");
+      if ((await sendInviteSms(client.invites.find((i) => i.id === r.id), contact.tel)) !== "denied") return go({ name: "pending", id: r.id });
+    }
     const txt = inviteTexts(client.invites.find((i) => i.id === r.id));
     const href = how === "sms"
       ? `sms:${contact.tel}${isIOS ? "&" : "?"}body=${encodeURIComponent(txt.sms)}`
