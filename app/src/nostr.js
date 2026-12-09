@@ -163,6 +163,12 @@ export class Pool {
     this.relays.forEach((r) => r.send(["CLOSE", id]));
   }
 
+  // Stops for good: no reconnection.
+  close() {
+    for (const r of this.relays) { r.state = "closed"; try { r.ws?.close(); } catch {} }
+    this.subs.clear();
+  }
+
   // Resolves once every relay answered (or timed out); callers decide what "sent" means.
   async publish(evt) {
     this.seen.add(evt.id); // do not echo our own events back to the app

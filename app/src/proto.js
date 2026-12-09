@@ -557,6 +557,9 @@ export class Client {
       onEvent: (evt) => this.enqueue(() => this.onEvent(evt)),
       onStatus: (s) => this.onRelayStatus?.(s),
     });
+    // Moved to the Echo app (transfer.js): this copy stays still, the app goes on with the same keys.
+    this.moved = (await this.store.get("transfer")) || null;
+    if (this.isMoved()) return;
     this.pool.start();
     await this.resubscribe();
     // Zero wait: a welcome back that no relay confirmed (the app was closed too soon) goes out again.
@@ -575,6 +578,16 @@ export class Client {
     this.scheduleTimer = setInterval(() => this.enqueue(() => this.flushScheduled()), 15000);
     this.ephemeralTimer = setInterval(() => this.enqueue(() => this.sweepEphemeral()), 2000);
     setTimeout(() => this.enqueue(() => this.flushScheduled()), 3000);
+  }
+
+  isMoved() { return ["pending", "claimed"].includes(this.moved?.status); }
+  // Stops this copy at once (its state goes to the app): no relay, no timer, nothing sent.
+  async pause(transfer) {
+    this.moved = transfer;
+    await this.store.set("transfer", transfer);
+    clearTimeout(this.maintenanceTimer); clearInterval(this.scheduleTimer); clearInterval(this.ephemeralTimer);
+    this.pool?.close();
+    this.onChange();
   }
 
   // --- key updates (post-compromise security) and other requests to the creator -----------------

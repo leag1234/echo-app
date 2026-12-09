@@ -7,6 +7,7 @@ import { newVapid, PUSH_FORWARDERS, DIRECT_PUSH_HOSTS, newWebPushKeys, validPush
 import { Calls, RINGTONE_NAMES, DEFAULT_RINGTONE, previewRingtone } from "./call.js";
 import { parseVCards } from "./vcard.js";
 import { Scanner, echoFragment, canScan } from "./scan.js";
+import { createTransfer, markApk, cancelTransfer, transferState, takeTransfer } from "./transfer.js";
 
 const params = new URLSearchParams(location.search);
 const profile = params.get("p") || "default"; // dev only: several identities in one browser
@@ -297,9 +298,6 @@ function renderOnboarding() {
     h("button", { class: "primary big", type: "submit" }, t("welcome.start")),
     h("p", { class: "hint" }, t("welcome.nameHint")),
   );
-  const fromBrowser = inApp ? h("section", { class: "card soft" },
-    h("p", {}, t("handoff.startIntro")),
-    h("button", { class: "primary", onclick: () => startHandoff() }, t("handoff.start"))) : null;
   const other = h("section", { class: "card soft" },
     h("p", {}, t("welcome.otherDevice")),
     h("button", { onclick: () => go({ name: "linknew" }) }, t("welcome.recover")));
@@ -312,7 +310,6 @@ function renderOnboarding() {
         h("li", {}, icon("lock"), t("common.e2e")),
         h("li", {}, icon("user-x"), t("welcome.perkNoAccount")),
         inApp || androidBrowser ? null : h("li", {}, icon("package-x"), t("welcome.perkNoInstall")))),
-    fromBrowser,
     form,
     other,
   ];
@@ -2021,6 +2018,62 @@ function renderWrite() {
 // app only (contacts, reliable notifications). The conversations follow through a device link.
 const needsApp = () => androidBrowser && client.me && !client.tor
   && (client.convs.length || client.joins.length || client.invites.length || client.links.some((l) => l.handoff));
+// "Install the app" in the Android browser, with a profile: the state goes into the APK (transfer.js), and
+// this copy keeps still from now on. Without a profile: the plain APK. next: where the person was going.
+const apkHere = () => new URL("../echo.apk", location.href).href; // same site (elixirecho.org, its mirror)
+async function downloadApk(mark) {
+  const apk = await (await fetch(apkHere(), { cache: "no-store" })).arrayBuffer();
+  const url = URL.createObjectURL(new Blob([markApk(apk, mark)], { type: "application/vnd.android.package-archive" }));
+  const a = h("a", { href: url, download: "echo.apk" });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 120000);
+}
+function installButton(cls, label, next, { open = false } = {}) {
+  if (!client?.me || client.tor) return h("a", { class: cls, href: APK_URL, download: "echo.apk" }, icon("smartphone", "inline"), label);
+  return h("button", { class: cls, onclick: async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    b.textContent = t("moved.preparing");
+    try {
+      const { mark, transfer } = await createTransfer(client.store, { next });
+      await client.save();
+      await client.pause(transfer);
+      if (open) location.href = appIntent(`?transfer=${encodeURIComponent(mark)}`); // the app is there already
+      else await downloadApk(mark);
+      go({ name: "home" });
+    } catch (x) { b.disabled = false; b.textContent = label; notices.push(errText(x)); render(); }
+  } }, icon("smartphone", "inline"), label);
+}
+// This browser's state went to the app (or is on its way): nothing goes on here.
+function renderMoved() {
+  const tr = client.moved;
+  if (tr.status === "claimed") return [
+    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.doneTitle"))),
+    h("section", { class: "card" }, h("p", {}, t("wall.doneText")),
+      h("a", { class: "button primary big", href: appIntent() }, t("wall.open"))),
+  ];
+  if (!ui.movedChecked) { // taken by the app meanwhile?
+    ui.movedChecked = true;
+    transferState(client.pool.relays.map((r) => r.url), tr.seed).then(async (st) => {
+      if (st === "taken") { await client.pause({ ...tr, status: "claimed" }); render(); }
+    });
+  }
+  return [
+    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("moved.title"))),
+    h("section", { class: "card" },
+      h("p", {}, t("moved.text")),
+      h("button", { class: "primary big", onclick: async (e) => { e.currentTarget.disabled = true; try { await downloadApk(tr.mark); } catch (x) { notices.push(errText(x)); } render(); } }, icon("smartphone", "inline"), t("moved.again")),
+      h("a", { class: "button", href: appIntent(`?transfer=${encodeURIComponent(tr.mark)}`) }, t("moved.open")),
+      h("button", { class: "text", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        const relays = client.pool.relays.map((r) => r.url);
+        if ((await transferState(relays, tr.seed)) === "taken") { await client.pause({ ...tr, status: "claimed" }); return render(); }
+        await cancelTransfer(relays, tr.seed);
+        await client.store.set("transfer", { ...tr, status: "cancelled" });
+        location.reload(); // starts again, with the relays
+      } }, t("moved.stay"))),
+  ];
+}
 function renderWall() {
   // Done once everything went to the app; a new invitation answered here since then goes too.
   const moved = client.links.some((l) => l.handoff && l.status === "active") && !client.joins.some((j) => j.status === "waiting");
@@ -2035,10 +2088,9 @@ function renderWall() {
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.title"))),
     h("section", { class: "card" },
       h("p", {}, t(client.joins.length || client.convs.length ? "wall.textReplied" : "wall.text")),
-      h("a", { class: "button primary big", href: APK_URL, download: "echo.apk", onclick: () => markInstall() }, icon("smartphone", "inline"), t("wall.install")),
+      installButton("button primary big", t("wall.install"), ""),
       h("p", { class: "hint" }, t("wall.installHint")),
-      STORE_LISTED ? h("a", { class: "button", href: `market://details?id=${APP_PACKAGE}`, onclick: () => markInstall() }, t("wall.store")) : null,
-      h("a", { class: "button", href: appIntent("?handoff=1", true), onclick: () => markInstall() }, t("wall.continue")),
+      installButton("button", t("wall.continue"), "", { open: true }),
       h("p", { class: "hint" }, t("wall.continueHint"))),
   ];
 }
@@ -2056,7 +2108,6 @@ const recentInstall = () => {
 };
 function renderGetApp() {
   const fresh = !client.me;
-  const mark = () => markInstall(view.next);
   return [
     h("header", { class: "hero welcome" }, appLogo(),
       h("h1", { class: "t-title-l" }, t("getapp.title")),
@@ -2066,12 +2117,11 @@ function renderGetApp() {
         h("li", {}, icon("bell"), t("getapp.notify")),
         h("li", {}, icon("qr-code"), t("getapp.scan")))),
     h("section", { class: "card" },
-      h("a", { class: "button primary big", href: APK_URL, download: "echo.apk", onclick: mark }, icon("smartphone", "inline"), t("wall.install")),
+      installButton("button primary big", t("wall.install"), view.next),
       h("p", { class: "hint" }, t("wall.installHint")),
-      STORE_LISTED ? h("a", { class: "button", href: `market://details?id=${APP_PACKAGE}`, onclick: mark }, t("wall.store")) : null,
-      // Already installed: open it (a new profile there), or hand this one over with its conversations.
+      // Already installed: open it (a new profile there), or move this one there with its conversations.
       fresh ? h("a", { class: "button", href: appIntent("", true) }, t("getapp.open"))
-        : h("a", { class: "button", href: appIntent("?handoff=1", true), onclick: mark }, t("wall.continue")),
+        : installButton("button", t("wall.continue"), view.next, { open: true }),
       fresh ? null : h("p", { class: "hint" }, t("wall.continueHint"))),
     fresh
       ? h("button", { class: "text", onclick: () => { try { localStorage.setItem("echo-web-ok", "1"); } catch {} ui.webOk = true; render(); } }, t("getapp.browser"))
@@ -2093,7 +2143,8 @@ async function startHandoff(from) {
 const onlyOne = () => {
   const waiting = client.joins.filter((j) => j.status === "waiting");
   if (client.convs.length === 1 && !waiting.length) return { name: "chat", id: client.convs[0].id };
-  if (!client.convs.length && waiting.length === 1) return { name: "join", joinId: waiting[0].id };
+  if (!client.convs.length && waiting.length === 1 && !client.invites.length) return { name: "join", joinId: waiting[0].id };
+  if (!client.convs.length && !waiting.length && client.invites.length === 1) return { name: "pending", id: client.invites[0].id };
   return null;
 };
 // Where the app goes once it has everything: the person was about to write to someone → the contacts
@@ -2102,6 +2153,10 @@ const afterHandoff = (link) => {
   if (link.handoffNext === "write") return usingContacts() ? { name: "contacts" } : contactsWay() === "app" ? { name: "contactsAsk" } : { name: "compose" };
   return onlyOne() || { name: "home" };
 };
+function renderTransferIn() {
+  return [h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("transfer.title"))),
+    h("section", { class: "card" }, h("p", { class: "hint pulse", role: "status" }, t("transfer.taking")))];
+}
 function renderHandoff() {
   if (!view.id) return [h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
     h("section", { class: "card" }, h("p", { class: "hint pulse", role: "status" }, t("handoff.waiting")))];
@@ -2133,7 +2188,7 @@ const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify", "contacts", "
 const VIEWS = {
   home: renderHome, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
-  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
+  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
 
 let lastViewKey = "";
@@ -2167,8 +2222,9 @@ function render() {
   const wallClass = ["chat", "group", "pending", "write"].includes(view.name) ? " wall" : "";
   let mainClass = `view-${view.name}${wallClass}`;
   try {
-    if (!client.me && !["join", "linknew", "linkconfirm", "handoff"].includes(view.name)) content = androidBrowser && !ui.webOk && !webChosen() ? renderGetApp() : renderOnboarding();
+    if (!client.me && !["join", "linknew", "linkconfirm", "handoff", "transferIn"].includes(view.name)) content = androidBrowser && !ui.webOk && !webChosen() ? renderGetApp() : renderOnboarding();
     // A new invitation can always be read and answered here; then the install screen.
+    else if (!inApp && client.isMoved()) content = renderMoved();
     else if (needsApp() && view.name !== "linkconfirm" && !(view.name === "join" && view.invite && !client.joins.some((j) => b64u.enc(j.secret) === view.invite.s))) content = renderWall();
     else content = (VIEWS[view.name] || renderHome)();
     // Wide screen: the conversation list stays on the left, the open conversation on the right.
@@ -2322,7 +2378,7 @@ function topBar() {
     icon("rotate-ccw"), h("span", { class: "topbar-text" }, t("update.ready")),
     h("button", { class: "primary", onclick: () => location.reload() }, t("update.restart")));
   if (!client?.me || installed() || ["join", "linknew", "linkconfirm", "getApp"].includes(view.name)) return null;
-  if (needsApp()) return null; // the screen itself is about the app already
+  if (needsApp() || client.isMoved()) return null; // the screen itself is about the app already
   if (androidBrowser) return h("div", { class: "topbar", role: "region", "aria-label": t("getapp.title") }, // Android: the app, not a web app
     h("img", { class: "topbar-icon", src: "img/icon-192.png", alt: "" }),
     h("span", { class: "topbar-text" }, t("install.barApp")),
@@ -2738,9 +2794,36 @@ async function start() {
   // First launch of the app, without a profile and not opened by a link: most people come from the
   // browser's install screen and tapped "Open" in Android's installer. So the browser of this phone is
   // asked at once for its conversations; with none, it sends straight back here (#handoff=none).
-  const firstLaunch = () => { try { if (localStorage.getItem("echo-first-check")) return false; localStorage.setItem("echo-first-check", "1"); return true; } catch { return false; } };
-  if (inApp && !client.me && !location.hash && firstLaunch()) startHandoff("first");
-  window.addEventListener("hashchange", () => { if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
+  // In the app: what the browser of this phone wrote into the APK when downloading it (or passed with
+  // "continue in the app"): its profile and conversations, taken at the first launch.
+  const takeIn = async (mark) => {
+    let seed = "";
+    try { seed = JSON.parse(mark).s || ""; } catch {}
+    try { if (!seed || localStorage.getItem("echo-transfer-done") === seed) return; } catch {}
+    if (client.me) return; // a profile here already: one only
+    go({ name: "transferIn" });
+    try {
+      await takeTransfer(client.store, mark, DEFAULT_RELAYS);
+      try { localStorage.setItem("echo-transfer-done", seed); } catch {}
+      location.replace(location.pathname); // starts again with the state taken
+    } catch (x) {
+      if (x?.key) { try { localStorage.setItem("echo-transfer-done", seed); } catch {} } // final: not again
+      notices.push(errText(x));
+      go({ name: "home" });
+    }
+  };
+  const fromHash = () => { const m = inApp && location.hash.match(/^#transfer=(.+)$/); if (!m) return null; history.replaceState(null, "", location.pathname); try { return decodeURIComponent(m[1]); } catch { return null; } };
+  if (inApp && !client.me) { const mark = fromHash() || window.EchoAndroid?.transferMark?.() || ""; if (mark) takeIn(mark); }
+  else fromHash();
+  // Just taken: on to where the person was going.
+  if (inApp && client.me) {
+    const tin = await client.store.get("transferIn").catch(() => null);
+    if (tin) {
+      await client.store.del("transferIn");
+      go(tin.next === "write" ? (usingContacts() ? { name: "contacts" } : { name: "contactsAsk" }) : onlyOne() || { name: "home" });
+    }
+  }
+  window.addEventListener("hashchange", () => { const tm = fromHash(); if (tm) { if (!client.me) takeIn(tm); return; } if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && view.name === "chat") render(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (ui.sheet || ui.emoji || ui.panel)) { ui.sheet = null; ui.emoji = false; ui.panel = null; render(); } });
   render();
