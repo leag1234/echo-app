@@ -935,7 +935,7 @@ export class Client {
 
   // Existing device, after the user confirmed: open the channel and share every conversation.
   // handoff: moving to the Echo app on this same phone (invitations still waiting move too).
-  async acceptLink(offer, myLabel, { handoff = false } = {}) {
+  async acceptLink(offer, myLabel, { handoff = false, next = "" } = {}) {
     return this.enqueue(async () => {
       const existing = this.links.find((l) => b64u.enc(l.s) === offer.s);
       if (existing) return existing;
@@ -952,7 +952,7 @@ export class Client {
       if (handoff) {
         link.handoff = true;
         await this.handOverJoins(link);
-        await this.publishLink(link, { t: "handoff-done" }); // the app can say it has everything
+        await this.publishLink(link, { t: "handoff-done", next: str(next, 20) }); // the app has everything; next: where the person was going
       }
       await this.save();
       return link;
@@ -1062,7 +1062,7 @@ export class Client {
     try { body = await unseal(link.key, "link", env.b); } catch { return; }
     if (body?.t === "share") await this.onLinkShare(link, body);
     if (body?.t === "joins") await this.onLinkJoins(link, body);
-    if (body?.t === "handoff-done" && link.role === "new") { link.handoffDone = true; await this.save(); }
+    if (body?.t === "handoff-done" && link.role === "new") { link.handoffDone = true; link.handoffNext = str(body.next, 20); await this.save(); }
   }
 
   async onLinkShare(link, body) {

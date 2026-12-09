@@ -1772,21 +1772,25 @@ function renderLinkConfirm() {
         h("button", { class: "primary", onclick: () => go({ name: "home" }) }, t("common.done"))),
     ];
   }
+  // Right after "Install the app" here, this is the expected next step: say so plainly, without the warning
+  // (still one tap: a link sent by someone else must not take the conversations by itself).
+  const installed = offer.handoff ? recentInstall() : null;
   if (offer.handoff) return [
-    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
+    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t(installed ? "handoff.afterInstallTitle" : "handoff.title"))),
     h("section", { class: "card" },
-      h("p", {}, t("handoff.intro")),
-      h("p", { class: "warn" }, t("handoff.warn")),
+      h("p", {}, t(installed ? "handoff.afterInstall" : "handoff.intro")),
+      installed ? null : h("p", { class: "warn" }, t("handoff.warn")),
       h("button", { class: "primary big", onclick: async (e) => {
         e.target.disabled = true;
         e.target.textContent = t("link.sending");
         try {
-          await client.acceptLink(offer, t("handoff.browserLabel"), { handoff: true });
+          await client.acceptLink(offer, t("handoff.browserLabel"), { handoff: true, next: installed?.next });
+          try { localStorage.removeItem(INSTALL_KEY); } catch {}
           forgetUrlLink();
           go({ name: "home" }); // the install screen, now saying it is done
           setTimeout(() => { location.href = appIntent(); }, 1200); // back to the app
         } catch (x) { e.target.disabled = false; e.target.textContent = t("handoff.confirm"); notices.push(errText(x)); render(); }
-      } }, t("handoff.confirm")),
+      } }, t(installed ? "handoff.continue" : "handoff.confirm")),
       h("button", { class: "text", onclick: () => { forgetUrlLink(); go({ name: "home" }); location.href = appIntent("?handoff=none"); } }, t("common.cancel"))),
   ];
   const input = h("input", { id: "mylabel", maxlength: 30, value: defaultDeviceLabel() });
@@ -1924,7 +1928,7 @@ function renderContacts() {
       h("h1", { class: "t-title-l" }, t("contacts.title"))),
     !usingContacts() && androidBrowser ? h("section", { class: "card" },
       h("p", { class: "row-title" }, t("contacts.useCardTitle")), h("p", { class: "hint" }, t("contacts.inApp")),
-      h("button", { class: "primary", onclick: () => go({ name: "getApp" }) }, icon("smartphone", "inline"), t("contacts.installApp"))) : null,
+      h("button", { class: "primary", onclick: () => go({ name: "getApp", next: "write" }) }, icon("smartphone", "inline"), t("contacts.installApp"))) : null,
     !usingContacts() && !androidBrowser && way && way !== "none" ? h("section", { class: "card" },
       h("p", { class: "row-title" }, t("contacts.useCardTitle")), h("p", { class: "hint" }, t("contacts.useCardText")),
       h("button", { class: "primary", onclick: async (e) => { e.target.disabled = true; await useContacts(); render(); } }, t("contacts.use"))) : null,
@@ -2028,10 +2032,10 @@ function renderWall() {
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.title"))),
     h("section", { class: "card" },
       h("p", {}, t(client.joins.length || client.convs.length ? "wall.textReplied" : "wall.text")),
-      h("a", { class: "button primary big", href: APK_URL, download: "echo.apk" }, icon("smartphone", "inline"), t("wall.install")),
+      h("a", { class: "button primary big", href: APK_URL, download: "echo.apk", onclick: () => markInstall() }, icon("smartphone", "inline"), t("wall.install")),
       h("p", { class: "hint" }, t("wall.installHint")),
-      STORE_LISTED ? h("a", { class: "button", href: `market://details?id=${APP_PACKAGE}` }, t("wall.store")) : null,
-      h("a", { class: "button", href: appIntent("?handoff=1", true) }, t("wall.continue")),
+      STORE_LISTED ? h("a", { class: "button", href: `market://details?id=${APP_PACKAGE}`, onclick: () => markInstall() }, t("wall.store")) : null,
+      h("a", { class: "button", href: appIntent("?handoff=1", true), onclick: () => markInstall() }, t("wall.continue")),
       h("p", { class: "hint" }, t("wall.continueHint"))),
   ];
 }
@@ -2040,8 +2044,16 @@ function renderWall() {
 // first screen. The browser stays possible ("Continue in the browser", remembered on this device); an
 // invitation is still read and answered here first, then renderWall.
 const webChosen = () => { try { return localStorage.getItem("echo-web-ok") === "1"; } catch { return false; } };
+// The browser remembers that the person went to install the app, and from where: the app's first launch
+// then asks this browser for its conversations, and the confirmation can say plainly what is happening.
+const INSTALL_KEY = "echo-install";
+const markInstall = (next) => { try { localStorage.setItem(INSTALL_KEY, JSON.stringify({ at: Date.now(), next: next || "" })); } catch {} };
+const recentInstall = () => {
+  try { const v = JSON.parse(localStorage.getItem(INSTALL_KEY) || "null"); return v && Date.now() - v.at < 6 * 3600e3 ? v : null; } catch { return null; }
+};
 function renderGetApp() {
   const fresh = !client.me;
+  const mark = () => markInstall(view.next);
   return [
     h("header", { class: "hero welcome" }, appLogo(),
       h("h1", { class: "t-title-l" }, t("getapp.title")),
@@ -2051,12 +2063,12 @@ function renderGetApp() {
         h("li", {}, icon("bell"), t("getapp.notify")),
         h("li", {}, icon("qr-code"), t("getapp.scan")))),
     h("section", { class: "card" },
-      h("a", { class: "button primary big", href: APK_URL, download: "echo.apk" }, icon("smartphone", "inline"), t("wall.install")),
+      h("a", { class: "button primary big", href: APK_URL, download: "echo.apk", onclick: mark }, icon("smartphone", "inline"), t("wall.install")),
       h("p", { class: "hint" }, t("wall.installHint")),
-      STORE_LISTED ? h("a", { class: "button", href: `market://details?id=${APP_PACKAGE}` }, t("wall.store")) : null,
+      STORE_LISTED ? h("a", { class: "button", href: `market://details?id=${APP_PACKAGE}`, onclick: mark }, t("wall.store")) : null,
       // Already installed: open it (a new profile there), or hand this one over with its conversations.
       fresh ? h("a", { class: "button", href: appIntent("", true) }, t("getapp.open"))
-        : h("a", { class: "button", href: appIntent("?handoff=1", true) }, t("wall.continue")),
+        : h("a", { class: "button", href: appIntent("?handoff=1", true), onclick: mark }, t("wall.continue")),
       fresh ? null : h("p", { class: "hint" }, t("wall.continueHint"))),
     fresh
       ? h("button", { class: "text", onclick: () => { try { localStorage.setItem("echo-web-ok", "1"); } catch {} ui.webOk = true; render(); } }, t("getapp.browser"))
@@ -2067,6 +2079,7 @@ function renderGetApp() {
 // In the app: take the conversations from the browser of this phone (a device link, without QR code:
 // the offer goes to the browser directly).
 async function startHandoff(from) {
+  if (!client.me) go({ name: "handoff" }); // the waiting screen at once, not the welcome screen meanwhile
   const { fragment, id } = await client.startLink(t("handoff.appLabel"));
   const web = from === "old" ? OLD_WEB : ECHO_WEB; // "first": the app's first launch, see above
   go({ name: "handoff", id, web });
@@ -2080,17 +2093,26 @@ const onlyOne = () => {
   if (!client.convs.length && waiting.length === 1) return { name: "join", joinId: waiting[0].id };
   return null;
 };
+// Where the app goes once it has everything: the person was about to write to someone → the contacts
+// (asked first), else the one conversation taken, else the list.
+const afterHandoff = (link) => {
+  if (link.handoffNext === "write") return usingContacts() ? { name: "contacts" } : contactsWay() === "app" ? { name: "contactsAsk" } : { name: "compose" };
+  return onlyOne() || { name: "home" };
+};
 function renderHandoff() {
+  if (!view.id) return [h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
+    h("section", { class: "card" }, h("p", { class: "hint pulse", role: "status" }, t("handoff.waiting")))];
   const link = client.links.find((l) => l.id === view.id);
   if (!link) return go({ name: "home" });
   const done = !!link.handoffDone;
+  if (done) return go(afterHandoff(link)); // nothing to tap: the next step at once
   return [
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
     h("section", { class: "card" },
       h("p", { class: done ? "ok-text" : "hint pulse", role: "status" },
         done ? t("handoff.done") : link.status === "active" ? t("handoff.receiving") : t("handoff.waiting")),
       done
-        ? h("button", { class: "primary big", onclick: () => go(onlyOne() || { name: "home" }) }, t("handoff.see"))
+        ? h("button", { class: "primary big", onclick: () => go(afterHandoff(link)) }, t("handoff.see"))
         : h("button", { class: "text", onclick: () => window.EchoAndroid?.openInBrowser(`${view.web || ECHO_WEB}#l=${link.offer}&h=1`) }, t("handoff.reopen")),
       done || client.me ? null : h("button", { class: "text", onclick: () => go({ name: "home" }) }, t("handoff.skip"))),
   ];
