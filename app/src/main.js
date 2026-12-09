@@ -2072,6 +2072,14 @@ async function startHandoff(from) {
   go({ name: "handoff", id, web });
   window.EchoAndroid?.openInBrowser(`${web}#l=${fragment}&h=1`);
 }
+// The one conversation the app just took from the browser, if there is only one: a conversation, or an
+// invitation answered there whose sender has not come back yet (still a "join").
+const onlyOne = () => {
+  const waiting = client.joins.filter((j) => j.status === "waiting");
+  if (client.convs.length === 1 && !waiting.length) return { name: "chat", id: client.convs[0].id };
+  if (!client.convs.length && waiting.length === 1) return { name: "join", joinId: waiting[0].id };
+  return null;
+};
 function renderHandoff() {
   const link = client.links.find((l) => l.id === view.id);
   if (!link) return go({ name: "home" });
@@ -2082,7 +2090,7 @@ function renderHandoff() {
       h("p", { class: done ? "ok-text" : "hint pulse", role: "status" },
         done ? t("handoff.done") : link.status === "active" ? t("handoff.receiving") : t("handoff.waiting")),
       done
-        ? h("button", { class: "primary big", onclick: () => go(client.convs.length === 1 ? { name: "chat", id: client.convs[0].id } : { name: "home" }) }, t("handoff.see"))
+        ? h("button", { class: "primary big", onclick: () => go(onlyOne() || { name: "home" }) }, t("handoff.see"))
         : h("button", { class: "text", onclick: () => window.EchoAndroid?.openInBrowser(`${view.web || ECHO_WEB}#l=${link.offer}&h=1`) }, t("handoff.reopen")),
       done || client.me ? null : h("button", { class: "text", onclick: () => go({ name: "home" }) }, t("handoff.skip"))),
   ];
