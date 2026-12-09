@@ -948,11 +948,13 @@ export class Client {
       await this.publishLink(link, { t: "hello", n: this.me.name, d: link.myLabel }, b64u.enc(eph.pub));
       await this.save();
       await this.resubscribe();
-      await this.shareConvs(link, this.convs);
+      const shares = await this.shareConvs(link, this.convs);
       if (handoff) {
         link.handoff = true;
         await this.handOverJoins(link);
-        await this.publishLink(link, { t: "handoff-done", next: str(next, 20) }); // the app has everything; next: where the person was going
+        // The app has everything once it got these (each message is sent as soon as one relay has it, so
+        // they may arrive in another order); next: where the person was going.
+        await this.publishLink(link, { t: "handoff-done", next: str(next, 20), s: shares ? 1 : 0, j: link.movedJoins || 0 });
       }
       await this.save();
       return link;
@@ -1029,6 +1031,7 @@ export class Client {
     // History and keys in one archive: encrypted with a fresh key that only travels in the channel.
     const meta = await encryptAndUpload(te.encode(JSON.stringify({ v: 1, convs: entries })), { name: "archive", mime: "application/octet-stream" });
     await this.publishLink(link, { t: "share", a: meta, n: entries.length });
+    return true;
   }
 
   async onLinkEvent(link, h, evt) {
@@ -1062,9 +1065,16 @@ export class Client {
     }
     let body;
     try { body = await unseal(link.key, "link", env.b); } catch { return; }
-    if (body?.t === "share") await this.onLinkShare(link, body);
-    if (body?.t === "joins") await this.onLinkJoins(link, body);
-    if (body?.t === "handoff-done" && link.role === "new") { link.handoffDone = true; link.handoffNext = str(body.next, 20); await this.save(); }
+    if (body?.t === "share") { await this.onLinkShare(link, body); link.gotShares = (link.gotShares || 0) + 1; }
+    if (body?.t === "joins") { await this.onLinkJoins(link, body); link.gotJoins = (link.gotJoins || 0) + (Array.isArray(body.joins) ? body.joins.length : 0); }
+    if (body?.t === "handoff-done" && link.role === "new") {
+      link.handoffNext = str(body.next, 20);
+      link.handoffWant = { s: Number(body.s) || 0, j: Number(body.j) || 0 };
+    }
+    // Moving from the browser: done once everything announced has arrived, in whatever order.
+    const want = link.handoffWant;
+    if (want && !link.handoffDone && (link.gotShares || 0) >= want.s && (link.gotJoins || 0) >= want.j) link.handoffDone = true;
+    if (body?.t === "share" || body?.t === "joins" || body?.t === "handoff-done") await this.save();
   }
 
   async onLinkShare(link, body) {
