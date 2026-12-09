@@ -1783,12 +1783,15 @@ function renderLinkConfirm() {
       h("button", { class: "primary big", onclick: async (e) => {
         e.target.disabled = true;
         e.target.textContent = t("link.sending");
+        const tapped = Date.now();
         try {
           await client.acceptLink(offer, t("handoff.browserLabel"), { handoff: true, next: installed?.next });
           try { localStorage.removeItem(INSTALL_KEY); } catch {}
           forgetUrlLink();
           go({ name: "home" }); // the install screen, now saying it is done
-          setTimeout(() => { location.href = appIntent(); }, 1200); // back to the app
+          // Back to the app at once: Android lets a page open an app only shortly after a tap (about 5 s).
+          // Later, the screen says it is done, with "Open the Echo app".
+          if (Date.now() - tapped < 4500) location.href = appIntent();
         } catch (x) { e.target.disabled = false; e.target.textContent = t("handoff.confirm"); notices.push(errText(x)); render(); }
       } }, t(installed ? "handoff.continue" : "handoff.confirm")),
       h("button", { class: "text", onclick: () => { forgetUrlLink(); go({ name: "home" }); location.href = appIntent("?handoff=none"); } }, t("common.cancel"))),
@@ -2315,6 +2318,7 @@ function topBar() {
     icon("rotate-ccw"), h("span", { class: "topbar-text" }, t("update.ready")),
     h("button", { class: "primary", onclick: () => location.reload() }, t("update.restart")));
   if (!client?.me || installed() || ["join", "linknew", "linkconfirm", "getApp"].includes(view.name)) return null;
+  if (needsApp()) return null; // the screen itself is about the app already
   if (androidBrowser) return h("div", { class: "topbar", role: "region", "aria-label": t("getapp.title") }, // Android: the app, not a web app
     h("img", { class: "topbar-icon", src: "img/icon-192.png", alt: "" }),
     h("span", { class: "topbar-text" }, t("install.barApp")),
