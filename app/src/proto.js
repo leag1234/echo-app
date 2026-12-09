@@ -995,7 +995,9 @@ export class Client {
   async publishLink(link, body, e) {
     const evt = signEvent({ tags: [["h", link.tagOut]], content: JSON.stringify({ e, b: await seal(link.key, "link", body) }) });
     this.seen.add(evt.id);
-    return this.pool.publish(evt);
+    // Done once one relay has it (the others keep going): waiting for a slow or blocking relay made the
+    // move to the app take longer than the few seconds Android allows a page to open the app after a tap.
+    return this.pool.publishAny(evt);
   }
 
   async shareConvs(link, convs) {
