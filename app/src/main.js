@@ -2108,7 +2108,7 @@ function renderHandoff() {
   const link = client.links.find((l) => l.id === view.id);
   if (!link) return go({ name: "home" });
   const done = !!link.handoffDone;
-  if (done) return go(afterHandoff(link)); // nothing to tap: the next step at once
+  if (done) { link.handoffSeen = true; client.save(); return go(afterHandoff(link)); } // nothing to tap: the next step at once
   return [
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
     h("section", { class: "card" },
@@ -2156,6 +2156,10 @@ function render() {
   ui.atBottom = !oldList || lastViewKey !== viewKey() || oldList.scrollHeight - oldList.scrollTop - oldList.clientHeight < 80;
   if (scan && view.name !== "scan") stopScan(); // leaving the scanner turns the camera off
   const pending = takeInviteFromUrl();
+  // In the app: what the browser handed over is all here. Go on to the next step once, from the waiting
+  // screen or from the list (Android may have reloaded the app in the background meanwhile).
+  const moved = inApp && client?.me && ["home", "handoff"].includes(view.name) ? client.links.find((l) => l.role === "new" && l.handoffDone && !l.handoffSeen) : null;
+  if (moved) { moved.handoffSeen = true; client.save(); view = afterHandoff(moved); }
   let content;
   if (pending && view.name !== "chat" && !(view.name === "join" && view.invite?.s === pending.s)) view = { name: "join", invite: pending };
   const linkOffer = takeLinkFromUrl();
