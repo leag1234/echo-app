@@ -26,7 +26,7 @@
 "src/i18n/de.js": "zKQ6XWcmVtRZwKVxiHQlwItvIyJLw20aswilrDk4t7U=",
 "src/i18n/en.js": "vsmYFbXXltZ5n7xIW+Cy+DewTGG+OEHaiRZMGJTSOPo=",
 "src/i18n/es.js": "YTyoKwsPTBOK20fZQ6aMJVW6bBLzpfJ33DLR24GBTfU=",
-"src/i18n/fr.js": "L790qUYKXbwoe/7I/3QkxhlD/Y2hv3HCyXefXGY7CLQ=",
+"src/i18n/fr.js": "Xjz7O8juVyhmvfAH+Q15kU0S002OsQ3X9FkVKnd0a7o=",
 "src/i18n/it.js": "9xGrZQ2pjfGJegeqdpJAPVRxXXqLYIeBMELCvdGeWgc=",
 "src/i18n/nl.js": "3OBbhTO3VMSoPVCx4+eAraVX8vxDx31xWjhaa/bYJwE=",
 "src/i18n/zh.js": "h6DmtL2I8Cu2+s4PDPuiBpO6GQglFkGf2kGx6qLaVCE=",
@@ -297,5 +297,5 @@
 "vendor/ts-mls/src/welcome.js": "R7vOJQBlwkaVqE1Hf4TsICgV0ZVOiwZy0DT1xyex27U=",
 "vendor/ts-mls/src/wireformat.js": "7y2AYYw0E8Iic+BdUuX3AHwbXwWU+GUHydVkHis67I0="
 },
-"seq": 1796838845
+"seq": 1796844382
 }
