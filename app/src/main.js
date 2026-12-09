@@ -53,7 +53,7 @@ const APK_URL = new URL("../echo.apk", ECHO_WEB).href;
 const STORE_LISTED = false; // the store button appears once the app is in a store (App Lounge, F-Droid)
 // Opens the app. With fallback: the APK when the app is not installed (only on a tap: without one,
 // Android does not open the app and the browser would start downloading instead).
-const appIntent = (query = "", fallback = false) => `intent://elixirecho.org/app/${query}${query && onOldWeb ? "&from=old" : ""}#Intent;scheme=https;package=${APP_PACKAGE};${fallback ? `S.browser_fallback_url=${encodeURIComponent(APK_URL)};` : ""}end`;
+const appIntent = (query = "", fallback = false) => `intent://elixirecho.org/app/${query}${query && onOldWeb ? "&from=old" : ""}#Intent;scheme=https;package=${APP_PACKAGE};${fallback ? `S.browser_fallback_url=${encodeURIComponent(fallback === true ? APK_URL : fallback)};` : ""}end`;
 const mobile = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || isIOS;
 // Some browsers announce the contact picker but cannot open it (the /e/OS browser: "Unable to open a
 // contact selector"): after such a failure, remembered on this device, the button is no longer shown.
@@ -2028,20 +2028,21 @@ async function downloadApk(mark) {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
+async function startTransfer(next, { open = false } = {}) {
+  const { mark, transfer } = await createTransfer(client.store, { next });
+  await client.save();
+  await client.pause(transfer);
+  if (open) location.href = appIntent(`?transfer=${encodeURIComponent(mark)}`); // the app is there already
+  else await downloadApk(mark);
+  go({ name: "home" });
+}
 function installButton(cls, label, next, { open = false } = {}) {
   if (!client?.me || client.tor) return h("a", { class: cls, href: APK_URL, download: "echo.apk" }, icon("smartphone", "inline"), label);
   return h("button", { class: cls, onclick: async (e) => {
     const b = e.currentTarget;
     b.disabled = true;
     b.textContent = t("moved.preparing");
-    try {
-      const { mark, transfer } = await createTransfer(client.store, { next });
-      await client.save();
-      await client.pause(transfer);
-      if (open) location.href = appIntent(`?transfer=${encodeURIComponent(mark)}`); // the app is there already
-      else await downloadApk(mark);
-      go({ name: "home" });
-    } catch (x) { b.disabled = false; b.textContent = label; notices.push(errText(x)); render(); }
+    try { await startTransfer(next, { open }); } catch (x) { b.disabled = false; b.textContent = label; notices.push(errText(x)); render(); }
   } }, icon("smartphone", "inline"), label);
 }
 // This browser's state went to the app (or is on its way): nothing goes on here.
@@ -2080,9 +2081,9 @@ function renderWall() {
   if (moved) return [
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.doneTitle"))),
     h("section", { class: "card" }, h("p", {}, t("wall.doneText")),
-      h("a", { class: "button primary big", href: appIntent() }, t("wall.open")),
-      // The app was reinstalled (its data gone): this browser still links to it, so transfer again.
-      h("a", { class: "button text", href: appIntent("?handoff=1", true) }, t("wall.again"))),
+      // One button: the app if it is there; else Android comes back here (#reinstall), which installs it
+      // with the conversations in it.
+      h("a", { class: "button primary big", href: appIntent("", `${location.origin}${location.pathname}#reinstall`) }, t("wall.open"))),
   ];
   return [
     h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("wall.title"))),
@@ -2815,6 +2816,19 @@ async function start() {
   const fromHash = () => { const m = inApp && location.hash.match(/^#transfer=(.+)$/); if (!m) return null; history.replaceState(null, "", location.pathname); try { return decodeURIComponent(m[1]); } catch { return null; } };
   if (inApp && !client.me) { const mark = fromHash() || window.EchoAndroid?.transferMark?.() || ""; if (mark) takeIn(mark); }
   else fromHash();
+  // Browser: "Open the Echo app" found no app (Android came back here, often the same page: only the
+  // hash changes): install it, the conversations in it.
+  const reinstallAsked = () => {
+    if (inApp || location.hash !== "#reinstall") return false;
+    history.replaceState(null, "", location.pathname);
+    if (androidBrowser && client.me && !client.isMoved()) {
+      notices.push(t("moved.preparing")); render();
+      startTransfer("").then(() => { notices = notices.filter((n) => n !== t("moved.preparing")); render(); },
+        (x) => { notices = [errText(x)]; render(); });
+    }
+    return true;
+  };
+  reinstallAsked();
   // Just taken: on to where the person was going.
   if (inApp && client.me) {
     const tin = await client.store.get("transferIn").catch(() => null);
@@ -2823,7 +2837,7 @@ async function start() {
       go(tin.next === "write" ? (usingContacts() ? { name: "contacts" } : { name: "contactsAsk" }) : onlyOne() || { name: "home" });
     }
   }
-  window.addEventListener("hashchange", () => { const tm = fromHash(); if (tm) { if (!client.me) takeIn(tm); return; } if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
+  window.addEventListener("hashchange", () => { if (reinstallAsked()) return; const tm = fromHash(); if (tm) { if (!client.me) takeIn(tm); return; } if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && view.name === "chat") render(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (ui.sheet || ui.emoji || ui.panel)) { ui.sheet = null; ui.emoji = false; ui.panel = null; render(); } });
   render();

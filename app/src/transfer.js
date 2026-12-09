@@ -1,8 +1,8 @@
 // Moving from the phone's browser to the Echo app (Android), with nothing for the person to do.
 //
 // "Install the app" in the browser: the browser seals its whole state (profile, conversations with their
-// keys and history, invitations) under a fresh key, puts it on the file servers (media.js), and writes
-// where it is, with the key, into the APK it downloads: an ID-value pair in the APK Signing Block, which
+// keys and history, invitations) under a fresh key and writes it, with the key, into the APK it downloads
+// (above 3 MB, the sealed state goes to the file servers, media.js, and the APK says where): an ID-value pair in the APK Signing Block, which
 // the v2/v3 signatures do not cover (the APK stays valid, nothing is re-signed, the server never sees the
 // key). At its first launch the app reads that pair from its own APK (MainActivity.transferMark), takes
 // the state, and says on the relays that it did. From the tap on, the browser keeps still (Client.pause):
@@ -107,13 +107,23 @@ export async function transferState(relays, seed, ms = 5000) {
 
 // --- browser side ----------------------------------------------------------------------------------
 // Seals the state and puts it on the file servers. Returns the text to write into the APK.
+const INLINE_MAX = 3 * 1024 * 1024;
 export async function createTransfer(store, { next = "" } = {}) {
   const data = {};
   for (const k of KEYS) { const v = await store.get(k); if (v !== undefined) data[k] = v; }
-  const meta = await encryptAndUpload(serialize({ v: 1, data }), { name: "transfer" });
+  const bytes = serialize({ v: 1, data });
+  let where;
+  if (bytes.length <= INLINE_MAX) { // in the APK itself: nothing to upload, nothing that can fail
+    const key = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
+    const k = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt"]);
+    where = { d: { k: b64(key), iv: b64(iv), ct: b64(new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, bytes))) } };
+  } else {
+    const meta = await encryptAndUpload(bytes, { name: "transfer" });
+    where = { m: { x: meta.x, k: meta.k, iv: meta.iv, urls: meta.urls, size: meta.size } };
+  }
   const seed = b64(crypto.getRandomValues(new Uint8Array(16)));
   const created = Date.now();
-  const mark = JSON.stringify({ v: 1, s: seed, c: created, n: String(next || "").slice(0, 20), m: { x: meta.x, k: meta.k, iv: meta.iv, urls: meta.urls, size: meta.size } });
+  const mark = JSON.stringify({ v: 1, s: seed, c: created, n: String(next || "").slice(0, 20), ...where });
   return { mark, transfer: { seed, created, status: "pending", mark } };
 }
 export const cancelTransfer = (relays, seed) => announce(relays, seed, "cancelled");
@@ -123,12 +133,18 @@ export const cancelTransfer = (relays, seed) => announce(relays, seed, "cancelle
 export async function takeTransfer(store, markText, relays) {
   let mark;
   try { mark = JSON.parse(markText); } catch { throw keyedError("Unreadable transfer.", "transfer.unreadable"); }
-  if (mark?.v !== 1 || typeof mark.s !== "string" || !mark.m?.x) throw keyedError("Unreadable transfer.", "transfer.unreadable");
+  if (mark?.v !== 1 || typeof mark.s !== "string" || !(mark.m?.x || mark.d?.ct)) throw keyedError("Unreadable transfer.", "transfer.unreadable");
   if (!(Date.now() - mark.c < TRANSFER_TTL_MS)) throw keyedError("This transfer has expired.", "transfer.expired");
   const state = await transferState(relays, mark.s);
   if (state === "taken") throw keyedError("These conversations were already taken.", "transfer.taken");
   if (state === "cancelled") throw keyedError("This transfer was cancelled in the browser.", "transfer.cancelled");
-  const bundle = deserialize(await downloadAndDecrypt(mark.m));
+  let bundle;
+  try {
+    if (mark.d) {
+      const k = await crypto.subtle.importKey("raw", unb64(mark.d.k), "AES-GCM", false, ["decrypt"]);
+      bundle = deserialize(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(mark.d.iv) }, k, unb64(mark.d.ct))));
+    } else bundle = deserialize(await downloadAndDecrypt(mark.m));
+  } catch (e) { if (e?.key) throw e; throw keyedError("Unreadable transfer.", "transfer.unreadable"); }
   if (bundle?.v !== 1 || !bundle.data?.me) throw keyedError("Unreadable transfer.", "transfer.unreadable");
   const d = bundle.data;
   // What belongs to the browser stays there: contacts (the app has the phone's own), Tor mode.
