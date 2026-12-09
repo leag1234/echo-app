@@ -241,8 +241,6 @@ async function bootAndroid() {
   });
   // Every contact, after the system's "Allow" (null if refused): [{ name, tels, emails }].
   window.EchoContacts = { all: () => call("allContacts") };
-  // The invitation SMS sent by the app itself (APKs from December 9, 2026 on).
-  if (typeof A.sendSms === "function") window.EchoSms = { send: (number, text) => call("sendSms", String(number), String(text)) };
   // Notifications: Android's own, behind the Notification API the app already uses.
   function AppNotification(title, opts = {}) { A.notify(String(title), String(opts.body || ""), String(opts.data?.conv || "")); }
   Object.defineProperty(AppNotification, "permission", { get: () => (A.notificationsAllowed() ? "granted" : "default") });

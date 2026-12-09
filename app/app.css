@@ -632,3 +632,6 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 .wall-pick span:last-child { position: absolute; left: 6px; bottom: 6px; font-size: var(--fs-meta); font-weight: 600; padding: 1px 7px; border-radius: 8px; background: rgb(0 0 0 / .5); color: #fff; }
 .text-size { display: flex; align-items: center; gap: var(--space-3); }
 .text-size input { flex: 1; accent-color: var(--primary); }
+
+/* The first message: the person sends it, from the app they choose (renderWrite). */
+.you-send { font-weight: 600; margin: 0.25rem 0 0; hyphens: manual; }
