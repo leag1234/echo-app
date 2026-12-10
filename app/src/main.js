@@ -160,14 +160,14 @@ function confetti() {
   document.body.append(box);
   setTimeout(() => box.remove(), 1900);
 }
-const snippet = (x) => (x?.poll ? x.poll.q : x?.loc ? t("loc.title") : x?.file?.voice ? t("voice.message") : x?.file ? (x.file.mime?.startsWith("image/") ? t("chat.photo") : x.file.mime?.startsWith("video/") ? t("chat.video") : x.file.name) : (x?.text || "").slice(0, 90));
+const snippet = (x) => (x?.deleted ? t("chat.deleted") : x?.poll ? x.poll.q : x?.loc ? t("loc.title") : x?.file?.voice ? t("voice.message") : x?.file ? (x.file.mime?.startsWith("image/") ? t("chat.photo") : x.file.mime?.startsWith("video/") ? t("chat.video") : x.file.name) : (x?.text || "").slice(0, 90));
 const snippetIcon = (x) => (x?.poll ? "chart-bar" : x?.loc ? "map-pin" : x?.file?.voice ? "mic" : x?.file ? (x.file.mime?.startsWith("image/") ? "camera" : x.file.mime?.startsWith("video/") ? "camera" : "paperclip") : null);
 // State that lives across re-renders (the DOM is rebuilt on every change).
 // System lines from proto.js carry a key: shown in the current language (old ones only have text).
 const sysText = (m) => (m.key ? t(m.key, m.params) : m.text);
 // Errors from store.js / media.js carry a key; others are shown as they are.
 const errText = (e) => (e?.key ? t(e.key, e.params) : String(e?.message || e));
-const ui = { seen: new Set(), shown: new Set(), celebrated: new Set(), status: new Map(), emoji: false, reply: new Map(), sheet: null, atBottom: true, unread: 0 };
+const ui = { seen: new Set(), shown: new Set(), celebrated: new Set(), status: new Map(), emoji: false, reply: new Map(), editing: null, sheet: null, atBottom: true, unread: 0 };
 
 // Android app: the system back button goes back inside Echo (menu, then chats), then leaves the app.
 window.echoBack = () => {
@@ -559,19 +559,25 @@ function bubble(m, o = {}) {
     type: "button", class: `card-btn${m.pressed === data ? " on" : ""}`, disabled: m.from === "me" || !conv,
     onclick: (e) => { e.stopPropagation(); e.currentTarget.classList.add("on"); buzz(8); client.press(conv.id, m.id, data); },
   }, label))) : null;
-  const content = m.poll && conv ? [pollView(conv, m)] : m.loc ? [locView(conv, m)]
+  const content = m.deleted ? [h("span", { class: "text deleted" }, icon("ban"), t(m.from === "me" ? "chat.deletedByYou" : "chat.deleted"))]
+    : m.poll && conv ? [pollView(conv, m)] : m.loc ? [locView(conv, m)]
     : m.file ? [attachment(m), m.text ? h("span", { class: "caption" }, m.text) : null] : [h("span", { class: "text" }, o.group && conv ? withMentions(conv, m.text) : m.text)];
   // In a group, the sender's name heads their first bubble (inside it, as in other messaging apps).
   const who = o.group && m.from === "peer" && o.first ? senderName(conv, m) : null;
-  const box = h("div", { class: `bubble${m.file ? " media" : ""}${m.mentionsMe ? " mentions-me" : ""}` }, who, quote, ...content, btns, meta);
-  const reactable = conv && client.refOf(conv, m);
-  if (reactable) {
-    let timer = null;
-    const cancel = () => { clearTimeout(timer); timer = null; };
-    box.addEventListener("dblclick", (e) => { e.preventDefault(); box.classList.remove("pop"); void box.offsetWidth; box.classList.add("pop"); client.react(conv.id, m.id, "❤️"); });
+  const box = h("div", { class: `bubble${m.file ? " media" : ""}${m.mentionsMe ? " mentions-me" : ""}${m.deleted ? " deleted" : ""}${ui.editing?.msgId === m.id ? " editing" : ""}` }, who, quote, ...content, btns, meta);
+  // A long press (right click on a computer) opens the message's actions; a deleted message keeps
+  // only "Delete for me".
+  const actionable = conv && (client.refOf(conv, m) || m.from === "me");
+  const reactable = actionable && !m.deleted && client.refOf(conv, m);
+  let timer = null;
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  if (actionable) {
     box.addEventListener("contextmenu", (e) => { e.preventDefault(); openSheet(conv, m); });
     box.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") timer = setTimeout(() => openSheet(conv, m), 450); });
     for (const ev of ["pointerup", "pointercancel", "pointerleave"]) box.addEventListener(ev, cancel);
+  }
+  if (reactable) {
+    box.addEventListener("dblclick", (e) => { e.preventDefault(); box.classList.remove("pop"); void box.offsetWidth; box.classList.add("pop"); client.react(conv.id, m.id, "❤️"); });
     // Swiping a message to the right answers it (as in other messaging apps); a vertical move scrolls.
     let sx = null, sy = 0, dx = 0, swiping = false;
     box.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") { sx = e.clientX; sy = e.clientY; dx = 0; swiping = false; } });
@@ -604,10 +610,12 @@ function bubble(m, o = {}) {
         if (!(await client.retryFile(conv.id, m.id))) { notices.push(t("chat.retryGone")); render(); }
       } }, icon("rotate-ccw"), t("chat.notSentRetry"))
     : m.from === "me" && m.status === "failed" ? h("span", { class: "failed-note t-label" }, icon("triangle-alert"), t("chat.notSentRetry")) : null;
-  // A computer: "Reply" next to the message under the mouse.
-  const replyBtn = reactable ? h("button", { type: "button", class: "icon-btn reply-hover", "aria-label": t("chat.reply"), title: t("chat.reply"), onclick: () => replyTo(conv, m) }, icon("reply")) : null;
+  // A computer: "Reply" and "More" (the actions: edit, delete…) next to the message under the mouse.
+  const hover = actionable ? h("span", { class: "msg-hover" },
+    reactable ? h("button", { type: "button", class: "icon-btn", "aria-label": t("chat.reply"), title: t("chat.reply"), onclick: () => replyTo(conv, m) }, icon("reply")) : null,
+    h("button", { type: "button", class: "icon-btn", "aria-label": t("chat.more"), title: t("chat.more"), onclick: () => openSheet(conv, m) }, icon("ellipsis"))) : null;
   const li = h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}`, "data-id": m.id },
-    reactable ? h("span", { class: "swipe-hint", "aria-hidden": "true" }, icon("reply")) : null, box, reactions, failed, replyBtn);
+    reactable ? h("span", { class: "swipe-hint", "aria-hidden": "true" }, icon("reply")) : null, box, reactions, failed, hover);
   return li;
 }
 function replyTo(conv, m) {
@@ -989,14 +997,43 @@ function renderSheet() {
   const m = conv?.messages.find((x) => x.id === ui.sheet.msgId);
   if (!m) { ui.sheet = null; return null; }
   const close = () => { ui.sheet = null; render(); };
-  return h("div", { class: "sheet-backdrop", "data-hue": hueOf(conv), onclick: (e) => { if (e.target === e.currentTarget && !justOpened()) close(); } },
-    h("div", { class: "sheet", role: "dialog", "aria-label": t("chat.messageActions") },
-      h("p", { class: "sheet-preview" }, snippet(m) || t("chat.placeholder")),
-      h("div", { class: "sheet-reactions" }, REACTIONS.map((e) => h("button", { type: "button", class: `react-btn${m.reactions?.[e]?.includes(conv.myPerson) ? " on" : ""}`, "aria-label": t("chat.react", { emoji: e }),
-        onclick: () => { client.react(conv.id, m.id, e); close(); } }, e))),
-      h("button", { type: "button", onclick: () => { ui.reply.set(conv.id, m.id); close(); setTimeout(() => document.getElementById("msg")?.focus(), 50); } }, icon("reply"), t("chat.reply")),
-      m.text ? h("button", { type: "button", onclick: async () => { try { await navigator.clipboard.writeText(m.text); } catch {} close(); } }, icon("copy"), t("chat.copyText")) : null,
-      h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel"))));
+  const live = !m.deleted && client.refOf(conv, m);
+  const sent = m.from === "me" && !["uploading", "failed", "link", "queued"].includes(m.status);
+  // Our own messages, once sent: text, a caption, a message with buttons (not polls, not locations).
+  const editable = live && sent && !m.poll && !m.loc && (m.text || m.file);
+  const deletable = m.status !== "uploading";
+  const backdrop = (...items) => h("div", { class: "sheet-backdrop", "data-hue": hueOf(conv), onclick: (e) => { if (e.target === e.currentTarget && !justOpened()) close(); } },
+    h("div", { class: "sheet", role: "dialog", "aria-label": t("chat.messageActions") }, h("p", { class: "sheet-preview" }, snippet(m) || t("chat.placeholder")), ...items));
+  if (ui.sheet.del) return backdrop(
+    h("p", { class: "sheet-note" }, sent && !m.deleted ? t("chat.deleteAsk") : t("chat.deleteAskMe")),
+    sent && !m.deleted ? h("button", { type: "button", class: "danger", onclick: () => { if (ui.editing?.msgId === m.id) stopEditing(); client.deleteMessage(conv.id, m.id, { everyone: true }); close(); } }, icon("trash-2"), t("chat.deleteEveryone")) : null,
+    h("button", { type: "button", class: "danger", onclick: () => { if (ui.editing?.msgId === m.id) stopEditing(); client.deleteMessage(conv.id, m.id); close(); } }, icon("trash-2"), t("chat.deleteMe")),
+    h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")));
+  return backdrop(
+    live ? h("div", { class: "sheet-reactions" }, REACTIONS.map((e) => h("button", { type: "button", class: `react-btn${m.reactions?.[e]?.includes(conv.myPerson) ? " on" : ""}`, "aria-label": t("chat.react", { emoji: e }),
+      onclick: () => { client.react(conv.id, m.id, e); close(); } }, e))) : null,
+    live ? h("button", { type: "button", onclick: () => { ui.reply.set(conv.id, m.id); close(); setTimeout(() => document.getElementById("msg")?.focus(), 50); } }, icon("reply"), t("chat.reply")) : null,
+    m.text && !m.deleted ? h("button", { type: "button", onclick: async () => { try { await navigator.clipboard.writeText(m.text); } catch {} close(); } }, icon("copy"), t("chat.copyText")) : null,
+    editable ? h("button", { type: "button", onclick: () => { ui.sheet = null; startEditing(conv, m); } }, icon("pencil"), t("chat.edit")) : null,
+    deletable ? h("button", { type: "button", class: "danger", onclick: () => { ui.sheet.del = true; ui.sheetAt = Date.now(); render(); } }, icon("trash-2"), t("chat.delete")) : null,
+    h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")));
+}
+// Editing one of our messages: its text goes back in the field (what was being typed is kept aside,
+// and comes back afterwards); sending saves the change.
+function startEditing(conv, m) {
+  const field = document.getElementById("msg");
+  ui.editing = { convId: conv.id, msgId: m.id, draft: ui.editing ? ui.editing.draft : field?.value || "" };
+  ui.reply.delete(conv.id);
+  render();
+  const input = document.getElementById("msg");
+  if (input) { input.value = m.text || ""; input.dispatchEvent(new Event("input")); input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+}
+function stopEditing() {
+  const draft = ui.editing?.draft || "";
+  ui.editing = null;
+  render();
+  const input = document.getElementById("msg");
+  if (input) { input.value = draft; input.dispatchEvent(new Event("input")); }
 }
 
 function messageList(items, opts = {}) {
@@ -1036,6 +1073,7 @@ function composer(onText, placeholder = t("chat.placeholder"), onFile = null, co
   const input = h("textarea", { id: "msg", rows: 1, placeholder, "aria-label": placeholder, oninput: () => grow(), onkeydown: (e) => {
     if (!pop.hidden && (e.key === "Enter" || e.key === "Tab") && !e.isComposing) { e.preventDefault(); pop.querySelector("button")?.click(); return; }
     if (!pop.hidden && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); pop.hidden = true; return; }
+    if (ui.editing && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); stopEditing(); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
   } });
   // In a group, "@" lists the members, narrowed as letters follow; a tap puts "@Name " in the text. The
@@ -1069,6 +1107,11 @@ function composer(onText, placeholder = t("chat.placeholder"), onFile = null, co
     input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
     input.style.overflowY = input.scrollHeight > 150 ? "auto" : "hidden";
   };
+  const editing = conv && ui.editing?.convId === conv.id ? conv.messages.find((x) => x.id === ui.editing.msgId && !x.deleted) : null;
+  const editBar = editing ? h("div", { class: "reply-bar edit-bar" },
+    icon("pencil"),
+    h("span", { class: "quote" }, h("span", { class: "quote-who" }, t("chat.editing")), h("span", { class: "quote-text" }, snippet(editing))),
+    h("button", { type: "button", class: "icon-btn", "aria-label": t("chat.cancelEdit"), onclick: () => stopEditing() }, icon("x"))) : null;
   const replyId = conv && ui.reply.get(conv.id);
   const target = replyId ? conv.messages.find((x) => x.id === replyId) : null;
   const replyBar = target ? h("div", { class: "reply-bar" },
@@ -1081,9 +1124,19 @@ function composer(onText, placeholder = t("chat.placeholder"), onFile = null, co
     input.setSelectionRange(a + e.length, a + e.length);
     grow();
   } }, e))) : null;
-  const form = h("form", { class: "composer", onsubmit: async (e) => {
+  const form = h("form", { class: `composer${editing ? " editing" : ""}`, onsubmit: async (e) => {
     e.preventDefault();
     const text = input.value.trim();
+    if (editing) {
+      if (!text && !editing.file) return;
+      input.value = ui.editing.draft || ""; // the field gets back what was being typed before
+      ui.editing = null;
+      grow();
+      client.editMessage(conv.id, editing.id, { text }).then(() => render());
+      render();
+      document.getElementById("msg")?.focus();
+      return;
+    }
     if (!text) return;
     input.value = "";
     grow();
@@ -1112,7 +1165,7 @@ function composer(onText, placeholder = t("chat.placeholder"), onFile = null, co
   input.addEventListener("input", sendBtn_update);
   queueMicrotask(() => { grow(); sendBtn_update(); });
   if (conv && ui.rec?.convId === conv.id) return h("div", { class: "composer-wrap" }, recordingBar(conv));
-  return h("div", { class: `composer-wrap${conv?.strict?.active ? " strict" : ""}` }, replyBar, panel, pop, form);
+  return h("div", { class: `composer-wrap${conv?.strict?.active ? " strict" : ""}` }, editBar || replyBar, panel, pop, form);
 }
 
 // The text being typed, if any, becomes the caption of the photo or file.
@@ -2635,6 +2688,8 @@ function viewHue() {
   return hueOf(client.convs.find((c) => c.id === view.id));
 }
 function render() {
+  // Leaving the conversation gives up an edit in progress (the message stays as it was).
+  if (ui.editing && !(view.name === "chat" && view.id === ui.editing.convId)) ui.editing = null;
   // Keep what is being typed across re-renders triggered by incoming events (same screen only).
   const active = document.activeElement?.id;
   let caret = null;

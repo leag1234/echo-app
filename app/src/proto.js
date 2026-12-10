@@ -309,6 +309,11 @@ const cleanPic = (d) => (typeof d === "string" && d.length <= 2800 && d.startsWi
 export { cleanPic };
 // People named with "@" in a group message: their person keys (16 hex), so each one's Echo can tell them.
 const cleanMentions = (a) => { const x = Array.isArray(a) ? [...new Set(a.filter((k) => typeof k === "string" && /^[0-9a-f]{16}$/.test(k)))].slice(0, 50) : []; return x.length ? x : undefined; };
+// A message deleted by its author: what it said, showed or carried goes; "Message deleted" stays in its place.
+const tombstone = (x) => {
+  for (const k of ["text", "file", "buttons", "poll", "loc", "reactions", "re", "mn", "edited", "mentionsMe", "pressed", "eph", "progress", "error"]) delete x[k];
+  x.deleted = true;
+};
 function cleanPayload(m, now) {
   const r = cleanPayloadOf(m, now);
   if (r && CONTENT_TYPES.includes(r.t) && EPHEMERAL_TTLS.includes(m.x)) r.x = m.x;
@@ -338,6 +343,10 @@ function cleanPayloadOf(m, now) {
     const to = cleanRef(m.to);
     const text = str(m.text, 4000);
     return to && text != null ? { id: m.id, ts, t: m.t, to, text, buttons: cleanButtons(m.buttons) } : null;
+  }
+  if (m.t === "del") { // the author deletes one of their messages, for everyone
+    const to = cleanRef(m.to);
+    return to ? { id: m.id, ts, t: m.t, to } : null;
   }
   if (m.t === "press") {
     const to = cleanRef(m.to);
@@ -1330,17 +1339,47 @@ export class Client {
       return local.id;
     });
   }
+  // Our own message, written on this device or another of ours (the others accept it from any device
+  // of the same person). Polls and locations are not edited; a text never becomes empty.
   async editMessage(convId, msgId, { text, buttons } = {}) {
     return this.enqueue(async () => {
       const conv = this.convs.find((c) => c.id === convId);
-      const m = conv?.messages.find((x) => x.id === msgId && x.from === "me" && !x.uid);
-      if (!m) return;
+      const m = conv?.messages.find((x) => x.id === msgId && x.from === "me");
+      if (!m || m.deleted || m.poll || m.loc || !this.refOf(conv, m)) return;
+      if (text != null && !text.trim() && !m.file) return;
+      if (text != null && text === m.text && !buttons) return;
       m.text = text ?? m.text;
       m.buttons = buttons ? cleanButtons(buttons) : m.buttons;
       m.edited = true;
       await this.save();
       await this._sendControl(conv, { t: "edit", to: this.refOf(conv, m), text: m.text, buttons: m.buttons || [] });
     });
+  }
+  // Delete a message. For everyone (our own messages only): it becomes "Message deleted" on every
+  // device, ours included, and its file goes from their caches. For me: gone from this device only.
+  async deleteMessage(convId, msgId, { everyone = false } = {}) {
+    return this.enqueue(async () => {
+      const conv = this.convs.find((c) => c.id === convId);
+      const m = conv?.messages.find((x) => x.id === msgId);
+      if (!m) return;
+      const to = everyone && m.from === "me" && !m.deleted ? this.refOf(conv, m) : null;
+      if (everyone && !to) return;
+      const gone = { ...m };
+      if (m.file?.x) this.store.del?.(`file-${m.file.x}`);
+      this.store.del?.(`pending-${m.id}`);
+      if (to) tombstone(m); else conv.messages = conv.messages.filter((x) => x !== m);
+      this.onErase?.([gone]);
+      await this.save();
+      this.onChange();
+      if (to) await this._sendControl(conv, { t: "del", to });
+    });
+  }
+  // Is `sender` the author of the message `ref` names: that device, or another device of the same person?
+  isAuthor(conv, sender, ref) {
+    if (!sender?.key || !ref?.k) return false;
+    if (ref.k === sender.key) return true;
+    const owner = Object.values(conv.memberByIndex || {}).find((x) => x?.key === ref.k);
+    return !!(owner?.person && owner.person === sender.person);
   }
   // --- members and blocking --------------------------------------------------------------------
   // The creator removes someone (with all their linked devices), or a bot, from a group.
@@ -2193,7 +2232,7 @@ export class Client {
       const now = Date.now();
       const m = cleanPayload(raw, now);
       if (!m) return;
-      if (["react", "rcpt", "edit", "press", "vote", "poll-close", "loc-update", "strict", "gone", "push", "call", "prof"].includes(m.t)) return this.onMeta(conv, sender, m);
+      if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "loc-update", "strict", "gone", "push", "call", "prof"].includes(m.t)) return this.onMeta(conv, sender, m);
       // Ids are chosen by senders: de-duplicate per sender key, so nobody can shadow someone else's message.
       const uid = `${sender?.key || "?"}:${m.id}`;
       if (conv.messages.some((x) => x.uid === uid)) return;
@@ -2349,8 +2388,17 @@ export class Client {
     }
     const t = this.findByRef(conv, m.to);
     if (m.t === "edit") {
-      // Only the author edits: the reference must name the sender's own leaf key.
-      if (t && sender?.key && m.to.k === sender.key) { t.text = m.text; t.buttons = m.buttons.length ? m.buttons : undefined; t.edited = true; }
+      // Only the author edits (any of their devices).
+      if (t && !t.deleted && this.isAuthor(conv, sender, m.to)) { t.text = m.text; t.buttons = m.buttons.length ? m.buttons : undefined; t.edited = true; }
+      return;
+    }
+    if (m.t === "del") {
+      if (!t || t.deleted || !this.isAuthor(conv, sender, m.to)) return;
+      const gone = { ...t };
+      if (t.file?.x) this.store.del?.(`file-${t.file.x}`);
+      if (t.mentionsMe && conv.mentions) conv.mentions -= 1;
+      tombstone(t);
+      this.onErase?.([gone]);
       return;
     }
     if (m.t === "vote") {
