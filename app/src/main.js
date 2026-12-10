@@ -1901,12 +1901,13 @@ const contactsWay = () => (inApp ? "app" : canPickApi && !pickerBroken() ? "pick
 const usingContacts = () => client.prefs.contacts === "on";
 const writeTarget = () => (usingContacts() ? { name: "contacts" } : { name: "compose" });
 const telTail = (x) => String(x || "").replace(/\D/g, "").slice(-9);
-// A mobile number, for an SMS (the app also puts the ones Android marks as mobile first): French ones
-// (06, 07, +33 6, +33 7), and those of the countries whose mobiles start alike; others keep their order.
+// Mobile numbers first, for an SMS. In the Android app the order is Android's own (MainActivity puts the
+// numbers the contact marks as mobile first, whatever the country), and is kept as is. Only a browser's
+// contact picker, which gives no type, falls back on the shape of a few countries' mobile numbers.
 const looksMobile = (x) => /^(?:\+33|0033|0)[67]\d{8}$/.test(x) || /^(?:\+32|0)4\d{8}$/.test(x) || /^(?:\+41|0)7\d{8}$/.test(x) || /^(?:\+44|0)7\d{9}$/.test(x) || /^(?:\+49|0)1[5-7]\d{8,9}$/.test(x);
 function cleanBook(list) {
   const mailOk = (x) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x);
-  const mobileFirst = (tels) => [...tels.filter(looksMobile), ...tels.filter((x) => !looksMobile(x))];
+  const mobileFirst = (tels) => (inApp ? tels : [...tels.filter(looksMobile), ...tels.filter((x) => !looksMobile(x))]);
   return (Array.isArray(list) ? list : []).slice(0, 20000).map((c) => ({
     name: String(c?.name || "").trim().slice(0, 80),
     tels: mobileFirst([...new Set((Array.isArray(c?.tels) ? c.tels : []).map((x) => String(x).replace(/[^\d+]/g, "")).filter((x) => x.length >= 6))]).slice(0, 6),
