@@ -171,6 +171,7 @@ const ui = { seen: new Set(), shown: new Set(), celebrated: new Set(), status: n
 window.echoBack = () => {
   if (ui.sheet) { ui.sheet = null; render(); return true; }
   if (view.name === "home") return false;
+  if (view.name === "write" && view.from) { go(view.from); return true; } // back to "To whom?"
   go({ name: "home" });
   return true;
 };
@@ -268,19 +269,41 @@ function intlPhone(tel) {
 // both a number and an address, or neither (then the send screen offers the ways).
 function linkHref(rec) {
   const c = rec.contact || {}, txt = inviteTexts(rec);
-  if (rec.via === "other") return null; // another app, chosen in the Share menu: the send screen
-  if (rec.via === "wa" && c.tel) return { how: "wa", href: `https://wa.me/${(intlPhone(c.tel) || c.tel).replace(/\D/g, "")}?text=${encodeURIComponent(txt.sms)}` };
-  if (c.tel && !c.email) return { how: "sms", href: `sms:${c.tel}${isIOS ? "&" : "?"}body=${encodeURIComponent(txt.sms)}`, text: txt.sms };
-  if (c.email && !c.tel) return { how: "mail", href: `mailto:${encodeURIComponent(c.email)}?subject=${encodeURIComponent(txt.subject)}&body=${encodeURIComponent(txt.mail)}` };
+  if (rec.via === "other" || rec.via === "copy") return null; // another app, chosen in the Share menu: the send screen
+  if (rec.via === "wa") return { how: "wa", href: `https://wa.me/${c.tel ? (intlPhone(c.tel) || c.tel).replace(/\D/g, "") : ""}?text=${encodeURIComponent(txt.sms)}` };
+  // Signal takes no text: it is copied, to paste in the person's chat.
+  if (rec.via === "signal" && c.tel && intlPhone(c.tel)) return { how: "signal", href: `https://signal.me/#p/${intlPhone(c.tel)}`, text: txt.sms };
+  const sms = rec.via === "sms" || (!rec.via && c.tel && !c.email), mail = rec.via === "email" || (!rec.via && c.email && !c.tel);
+  if (sms) return { how: "sms", href: `sms:${c.tel || ""}${isIOS ? "&" : "?"}body=${encodeURIComponent(txt.sms)}`, text: txt.sms };
+  if (mail) return { how: "mail", href: `mailto:${encodeURIComponent(c.email || "")}?subject=${encodeURIComponent(txt.subject)}&body=${encodeURIComponent(txt.mail)}` };
   return null;
 }
 // Echo cannot send an SMS or email itself (Android refuses the SMS permission to an app installed from
-// its APK): the person sends the first message from the app they choose. Until they say it went, the
-// waiting conversation says it has not ("linkSent: false", set when the invitation is made here).
+// its APK): the person sends the first message from the app they choose. Coming back to Echo from that
+// app counts as sent (see watchReturn); until then the waiting conversation says it has not gone
+// ("linkSent: false", set when the invitation is made here).
 async function setLinkSent(ids, sent) {
   for (const id of [ids].flat()) { const rec = client.invites.find((i) => i.id === id); if (rec) rec.linkSent = sent; }
   await client.save();
 }
+// Echo cannot see the SMS (or email, WhatsApp message) go. Once it has opened the app that sends it,
+// coming back to Echo (it went to the background, then to the front again) means the person did what
+// they went there for: the link counts as sent, without asking. Left without opening that app, or the
+// app never opened, the "not sent yet" card stays.
+let returnWatch = null; // { ids, away, until }
+function watchReturn(ids) { returnWatch = { ids: [ids].flat(), away: false, until: Date.now() + 3600000 }; }
+async function backInEcho(force = false) {
+  const w = returnWatch;
+  if (!w || (!w.away && !force)) return;
+  returnWatch = null;
+  if (Date.now() > w.until) return;
+  await setLinkSent(w.ids, true);
+  if (!ui.sheet && !ui.panel) render();
+}
+const leftEcho = () => { if (returnWatch) returnWatch.away = true; };
+document.addEventListener("visibilitychange", () => (document.hidden ? leftEcho() : backInEcho()));
+window.addEventListener("blur", leftEcho); // a computer's mail app, a new tab for WhatsApp
+window.addEventListener("focus", () => backInEcho());
 
 // --- views: first contact ---------------------------------------------------------------
 function renderOnboarding() {
@@ -500,8 +523,17 @@ function bubble(m, o = {}) {
       } }, icon("rotate-ccw"), t("chat.notSentRetry"))
     : m.from === "me" && m.status === "failed" ? h("span", { class: "failed-note t-label" }, icon("triangle-alert"), t("chat.notSentRetry")) : null;
   return h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}`, "data-id": m.id },
-    o.group && m.from === "peer" && o.first ? h("span", { class: `sender t${colorIdx(m.sender)}` }, m.sender, conv && Object.values(conv.memberByIndex || {}).some((x) => x.bot && m.uid?.startsWith(`${x.key}:`)) ? botTag() : null) : null,
+    o.group && m.from === "peer" && o.first ? senderName(conv, m) : null,
     box, reactions, failed);
+}
+
+// The sender's name above their messages in a group: a tap opens their page.
+function senderName(conv, m) {
+  const who = conv ? Object.values(conv.memberByIndex || {}).find((x) => m.uid?.startsWith(`${x.key}:`)) : null;
+  const tag = who?.bot ? botTag() : null;
+  if (!who || who.bot) return h("span", { class: `sender t${colorIdx(m.sender)}` }, m.sender, tag);
+  return h("button", { type: "button", class: `sender link-like t${colorIdx(m.sender)}`, "aria-label": t("member.open", { name: m.sender }),
+    onclick: () => go({ name: "member", id: conv.id, person: who.person }) }, m.sender);
 }
 
 function scrollToMsg(id) {
@@ -1179,8 +1211,7 @@ function renderHome({ archived = false } = {}) {
       h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, client.me.avatar, { small: true })),
       h("h1", { class: "t-title-l" }, t("home.title")),
       client.tor ? h("span", { class: "tor-badge t-label", title: t("tor.badgeTitle") }, icon("shield"), "Tor") : null,
-      canScan() ? h("button", { class: "icon-btn", "aria-label": t("scan.title"), title: t("scan.title"), onclick: () => go({ name: "scan" }) }, icon("qr-code")) : null,
-      h("button", { class: "icon-btn", "aria-label": t("home.newGroup"), title: t("home.newGroup"), onclick: () => go({ name: "newgroup" }) }, icon("users"))),
+      canScan() ? h("button", { class: "icon-btn", "aria-label": t("scan.title"), title: t("scan.title"), onclick: () => go({ name: "scan" }) }, icon("qr-code")) : null),
     updateBanner(),
     !empty && notifSuggestion(),
     empty
@@ -1381,10 +1412,19 @@ function notSentCard(rec) {
     h("p", { class: "row-title" }, icon("triangle-alert", "inline"), t("pending.notSentTitle")),
     h("p", {}, t(way?.how === "sms" ? "pending.notSentSms" : way?.how === "wa" ? "pending.notSentWa" : way?.how === "mail" ? "pending.notSentMail" : "pending.notSentOther", { name: rec.label })),
     h("div", { class: "actions" },
-      way ? h("a", { class: "button primary", href: way.href, onclick: () => { if (way.text) navigator.clipboard?.writeText(way.text).catch(() => {}); } },
-        t(way.how === "sms" ? "pending.openSms" : way.how === "wa" ? "pending.openWa" : "pending.openMail"))
+      way ? h("a", { class: "button primary", href: way.href, target: !mobile && /^https:/.test(way.href) ? "_blank" : null, rel: "noopener noreferrer",
+        onclick: () => { if (way.text) navigator.clipboard?.writeText(way.text).catch(() => {}); watchReturn(rec.id); } },
+        t(way.how === "sms" ? "pending.openSms" : way.how === "wa" ? "pending.openWa" : way.how === "signal" ? "pending.openSignal" : "pending.openMail"))
         : h("button", { class: "primary", onclick: () => go({ name: "send", ids: [rec.id], after: { name: "pending", id: rec.id } }) }, t("pending.sendLink")),
       h("button", { onclick: async () => { await setLinkSent(rec.id, true); render(); } }, t("pending.sentIt"))));
+}
+
+// "Send the link again": the app it went through the first time, else the send screen.
+function resendLink(rec) {
+  const way = linkHref(rec);
+  if (!way) return h("button", { class: "link", onclick: () => go({ name: "send", ids: [rec.id], after: { name: "pending", id: rec.id } }) }, t("pending.resend"));
+  return h("a", { class: "link", href: way.href, target: !mobile && /^https:/.test(way.href) ? "_blank" : null, rel: "noopener noreferrer",
+    onclick: () => { if (way.text) navigator.clipboard?.writeText(way.text).catch(() => {}); } }, t("pending.resend"));
 }
 
 // A message written to someone who has not opened the link yet.
@@ -1397,8 +1437,7 @@ function renderPending() {
       h("span", { class: "title-button static" }, avatar(rec.label, null, { small: true }),
         h("span", { class: "tb-text" }, h("span", { class: "title" }, rec.label), h("span", { class: "hint" }, t(rec.linkSent === false ? "pending.notSentTitle" : "home.notOpened"))))),
     messageList([
-      rec.linkSent === false ? null : h("li", { class: "system" }, `${t("pending.notOpened", { name: rec.label })} `,
-        h("button", { class: "link", onclick: () => go({ name: "send", ids: [rec.id], after: { name: "pending", id: rec.id } }) }, t("pending.resend"))),
+      rec.linkSent === false ? null : h("li", { class: "system" }, `${t("pending.notOpened", { name: rec.label })} `, resendLink(rec)),
       ...(rec.outbox || []),
       rec.linkSent === false ? notSentCard(rec) : null,
     ].filter(Boolean), { peerLabel: rec.label }),
@@ -1448,9 +1487,14 @@ function renderGroup() {
     h("div", { class: "details-head" }, avatar(c.name, null, { group: true, huge: true }), h("h1", { class: "t-title-l" }, c.name), h("p", { class: "t-body-s muted" }, t("group.members", { n: c.members.length }))),
     h("section", { class: "card" },
       h("p", { class: "section-title" }, t("group.membersTitle")),
-      h("ul", { class: "people-list" }, people.map((p) => h("li", {}, avatar(p.name, p.avatar, { small: true }),
+      h("ul", { class: "people-list" }, people.map((p) => h("li", {},
+        // A tap on someone: their page (the number or address the invitation went to, the phone's contact).
+        h(p.me || p.bot ? "span" : "button", { class: "member-btn", type: p.me || p.bot ? null : "button", "aria-label": p.me || p.bot ? null : t("member.open", { name: p.name }),
+          onclick: p.me || p.bot ? null : () => go({ name: "member", id: c.id, person: p.person }) },
+        avatar(p.name, p.avatar, { small: true }),
         h("span", { class: "row-main" }, h("span", { class: "row-title" }, p.name, p.me ? ` ${t("group.you")}` : "", p.bot ? botTag(p.bot, p.fpr) : null),
-          h("span", { class: "hint" }, [p.creator ? t("group.creator") : null, p.devices.length ? t("group.devices", { n: p.devices.length + 1 }) : null].filter(Boolean).join(" · ")),
+          h("span", { class: "hint" }, [p.creator ? t("group.creator") : null, p.devices.length ? t("group.devices", { n: p.devices.length + 1 }) : null, !p.me && !p.bot ? memberLine(c, p) : null].filter(Boolean).join(" · ")))),
+        h("span", { class: "row-main member-actions" },
           p.bot || (c.myIndex === 0 && !p.me) ? h("span", { class: "row-actions" },
             p.bot ? h("button", { type: "button", class: "link", onclick: () => go({ name: "botinfo", id: c.id, person: p.person }) }, t("bot.info")) : null,
             c.myIndex === 0 && !p.me ? h("button", { type: "button", class: "link danger", onclick: async (e) => {
@@ -1500,6 +1544,55 @@ function renderGroup() {
       : h("p", { class: "hint" }, people.find((p) => p.creator)?.me
         ? t("group.creatorOtherDevice")
         : t("group.onlyCreator", { name: creator })),
+  ];
+}
+
+// The invitation a group member came in with (its number or address), and the phone's contact it matches.
+function memberInvite(c, p) { return client.invites.find((i) => i.groupConvId === c.id && i.person && i.person === p.person) || null; }
+function bookMatch(contact) {
+  const tel = telTail(contact?.tel), mail = contact?.email?.toLowerCase();
+  if (!tel && !mail) return null;
+  return book.find((b) => (tel && b.tels.some((x) => telTail(x) === tel)) || (mail && b.emails.includes(mail))) || null;
+}
+function memberLine(c, p) {
+  const inv = memberInvite(c, p);
+  if (!inv) return null;
+  const known = bookMatch(inv.contact);
+  const name = known?.name || inv.contact?.name || inv.label;
+  return name && name !== p.name ? t("member.is", { name }) : null;
+}
+function renderMember() {
+  const c = client.convs.find((x) => x.id === view.id);
+  const p = c?.people?.find((x) => x.person === view.person);
+  if (!c || !p) return go(c ? { name: "group", id: c.id } : { name: "home" });
+  const inv = memberInvite(c, p);
+  const known = inv ? bookMatch(inv.contact) : null;
+  const line = (label, value) => h("li", {}, h("span", { class: "t-label muted" }, label), h("span", {}, value));
+  // Invitations of this group that someone used, not yet tied to a member (made before Echo noted who
+  // came in with which): the person says which one this was.
+  const unlinked = inv || c.myIndex !== 0 ? [] : client.invites.filter((i) => i.groupConvId === c.id && i.status === "used" && !i.person);
+  return [
+    h("header", { class: "bar" }, back({ name: "group", id: c.id })),
+    h("div", { class: "details-head" }, avatar(p.name, p.avatar, { huge: true }), h("h1", { class: "t-title-l" }, p.name),
+      h("p", { class: "t-body-s muted" }, t("member.of", { group: c.name }))),
+    inv ? h("section", { class: "card" },
+      h("p", { class: "section-title" }, t("member.invitedTitle")),
+      h("ul", { class: "plain member-facts" },
+        line(t("member.invitedAs"), inv.contact?.name || inv.label),
+        inv.contact?.tel ? line(t("member.phone"), inv.contact.tel) : null,
+        inv.contact?.email ? line(t("member.email"), inv.contact.email) : null,
+        known ? line(t("member.inContacts"), [known.name, ...known.tels, ...known.emails].join(" · ")) : null),
+      !inv.contact?.tel && !inv.contact?.email ? h("p", { class: "hint" }, t("member.noAddress")) : null,
+      h("button", { class: "link", onclick: async () => { delete inv.person; await client.save(); render(); } }, t("member.unlink")))
+    : h("section", { class: "card" },
+      h("p", { class: "hint" }, unlinked.length ? t("member.whoHint", { name: p.name }) : t("member.unknown", { name: p.name })),
+      unlinked.length ? h("ul", { class: "list member-pick" }, unlinked.map((i) => {
+        const k = bookMatch(i.contact);
+        return h("li", {}, h("button", { class: "row", onclick: async () => { i.person = p.person; await client.save(); render(); } },
+          avatar(k?.name || i.label, null, { small: true }),
+          h("span", { class: "row-main" }, h("span", { class: "row-title" }, k?.name || i.contact?.name || i.label),
+            h("span", { class: "row-sub" }, [i.contact?.tel, i.contact?.email].filter(Boolean).join(" · ") || t("group.invitedInChat")))));
+      })) : null),
   ];
 }
 
@@ -1899,7 +1992,8 @@ function renderLinkConfirm() {
 let book = []; // [{ name, tels, emails }], sorted by name
 const contactsWay = () => (inApp ? "app" : canPickApi && !pickerBroken() ? "picker" : mobile ? "none" : null);
 const usingContacts = () => client.prefs.contacts === "on";
-const writeTarget = () => (usingContacts() ? { name: "contacts" } : { name: "compose" });
+// "Write": first "To whom?", the contacts with a search, and "New contact" / "New group" on top.
+const writeTarget = () => ({ name: "contacts", pick: true });
 const telTail = (x) => String(x || "").replace(/\D/g, "").slice(-9);
 // Mobile numbers first, for an SMS. In the Android app the order is Android's own (MainActivity puts the
 // numbers the contact marks as mobile first, whatever the country), and is kept as is. Only a browser's
@@ -1935,7 +2029,10 @@ async function useContacts() {
 // The phone's contacts, read again whenever Echo comes back to the front (a contact added or changed in
 // the Contacts app shows here), at most every 10 seconds.
 let bookReadAt = 0;
-window.echoResumed = () => { if (client?.me && Date.now() - bookReadAt > 10000) loadBook(); };
+window.echoResumed = () => {
+  backInEcho(true); // the Android app comes back to the front: it was in the background meanwhile
+  if (client?.me && Date.now() - bookReadAt > 10000) loadBook();
+};
 async function loadBook() {
   if (!book.length) { try { book = cleanBook(await client.store.get("addressBook")); } catch { book = []; } }
   if (inApp && usingContacts() && window.EchoAndroid?.contactsAllowed?.()) {
@@ -2010,8 +2107,15 @@ function renderContacts() {
     } });
   const row = (title, sub, av, onclick, extra) => h("li", {}, h("button", { class: "row", onclick }, av,
     h("span", { class: "row-main" }, h("span", { class: "row-top" }, h("span", { class: "row-title" }, title, extra || null)), sub ? h("span", { class: "row-sub" }, sub) : null)));
+  // "Write" opens this list as "To whom?" (view.pick): a person goes straight to the message.
+  const pick = !!view.pick;
+  const here = { name: "contacts", pick: view.pick, q: view.q };
+  const toolRow = (ic, label, onclick) => h("li", {}, h("button", { class: "row tool-row", onclick }, h("span", { class: "avatar tool-icon", "aria-hidden": "true" }, icon(ic)),
+    h("span", { class: "row-main" }, h("span", { class: "row-title" }, label))));
+  if (pick && !ui.pickFocused) { ui.pickFocused = true; queueMicrotask(() => document.getElementById("csearch")?.focus()); }
+  if (!pick) ui.pickFocused = false;
   return [
-    h("header", { class: "bar home-bar" },
+    pick ? h("header", { class: "bar" }, back(), h("h1", {}, t("compose.title"))) : h("header", { class: "bar home-bar" },
       h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, client.me.avatar, { small: true })),
       h("h1", { class: "t-title-l" }, t("contacts.title"))),
     !usingContacts() && androidBrowser ? h("section", { class: "card" },
@@ -2021,11 +2125,15 @@ function renderContacts() {
       h("p", { class: "row-title" }, t("contacts.useCardTitle")), h("p", { class: "hint" }, t("contacts.useCardText")),
       h("button", { class: "primary", onclick: async (e) => { e.target.disabled = true; await useContacts(); render(); } }, t("contacts.use"))) : null,
     !usingContacts() && !androidBrowser && way === "none" ? h("p", { class: "hint" }, t("contacts.unavailable")) : null,
-    usingContacts() && book.length ? h("p", { class: "promise small" }, icon("lock", "inline"), h("span", {}, t("contacts.kept", { n: book.length }))) : null,
+    usingContacts() && book.length && !pick ? h("p", { class: "promise small" }, icon("lock", "inline"), h("span", {}, t("contacts.kept", { n: book.length }))) : null,
     search,
-    h("div", { class: "actions contact-actions" },
+    pick ? h("ul", { class: "list tools" },
+      toolRow("user-plus", t("contacts.new"), () => go({ name: "write", from: here })),
+      toolRow("users", t("home.newGroup"), () => go({ name: "newgroup" })),
+      canScan() ? toolRow("qr-code", t("contacts.scan"), () => go({ name: "scan" })) : null)
+    : h("div", { class: "actions contact-actions" },
       canScan() ? h("button", { type: "button", onclick: () => go({ name: "scan" }) }, icon("qr-code", "inline"), t("contacts.scan")) : null,
-      h("button", { type: "button", onclick: () => go({ name: "compose" }) }, icon("user-plus", "inline"), t("contacts.new"))),
+      h("button", { type: "button", onclick: () => go({ name: "write", from: here }) }, icon("user-plus", "inline"), t("contacts.new"))),
     h("div", { id: "contacts-results" },
     onEcho.length ? h("p", { class: "section-title" }, t("contacts.onEcho", { n: onEcho.length })) : null,
     onEcho.length ? h("ul", { class: "list" }, onEcho.map((c) => {
@@ -2036,10 +2144,11 @@ function renderContacts() {
     invited.length ? h("p", { class: "section-title" }, t("contacts.invited", { n: invited.length })) : null,
     invited.length ? h("ul", { class: "list" }, invited.map((i) => row(i.label || t("default.invitation"), t(i.linkSent === false ? "pending.notSentTitle" : "home.notOpened"), avatar(i.label, null, { pending: true }), () => go({ name: "pending", id: i.id })))) : null,
     others.length ? h("p", { class: "section-title" }, t("contacts.notYet", { n: others.length })) : null,
-    others.length ? h("ul", { class: "list" }, others.slice(0, MAX).map((p) => row(p.name, [p.tels[0], p.emails[0]].filter(Boolean).join(" · "), avatar(p.name, null), () => go({ name: "person", p })))) : null,
+    others.length ? h("ul", { class: "list" }, others.slice(0, MAX).map((p) => row(p.name, [p.tels[0], p.emails[0]].filter(Boolean).join(" · "), avatar(p.name, null),
+      () => go(pick ? { name: "write", p, from: here } : { name: "person", p })))) : null,
     others.length > MAX ? h("p", { class: "hint" }, t("contacts.tooMany", { n: others.length - MAX })) : null,
     q && !onEcho.length && !invited.length && !others.length ? h("p", { class: "hint" }, t("contacts.none")) : null),
-    tabBar("contacts"),
+    pick ? null : tabBar("contacts"),
   ];
 }
 
@@ -2060,51 +2169,110 @@ function renderPerson() {
   ];
 }
 
-// First message to someone of the address book: written here, started by SMS or email (the text
-// message or email only carries a link; everything after stays in Echo).
+// The one screen to start a conversation: with someone from the address book (view.p), or someone new
+// (their name, and a number or an address if known). Echo prepares the message with its link; the person
+// sends it from the app they choose (the text message or email only carries a link; everything after
+// stays in Echo). view.from: where "back" goes.
 function renderWrite() {
-  const p = view.p;
-  if (!p) return go({ name: "contacts" });
+  const known = view.p || null;
+  const pre = view.prefill;
+  if (pre) delete view.prefill;
   const choose = (id, list) => (list.length > 1 ? h("select", { id }, list.map((x) => h("option", { value: x }, x))) : null);
-  const telSel = choose("wtel", p.tels), mailSel = choose("wmail", p.emails);
+  const telSel = known ? choose("wtel", known.tels) : null, mailSel = known ? choose("wmail", known.emails) : null;
   const text = h("textarea", { id: "wtext", rows: 4, maxlength: 2000, placeholder: t("write.placeholder"), "aria-label": t("write.placeholder") });
+  if (pre?.text) text.value = pre.text;
+  // Someone new: the fields; the ways to send follow what is typed (a number: SMS, WhatsApp…).
+  const name = known ? null : h("input", { id: "wname", autocomplete: "off", maxlength: 40, placeholder: t("compose.namePlaceholder"), oninput: () => draw() });
+  const tel = known ? null : h("input", { id: "wphone", type: "tel", autocomplete: "off", placeholder: t("compose.phonePlaceholder"), oninput: () => draw() });
+  const email = known ? null : h("input", { id: "wemail", type: "email", autocomplete: "off", placeholder: t("compose.emailPlaceholder"), oninput: () => draw() });
+  const fill = (people) => {
+    const q = people?.[0];
+    if (!q || known) return;
+    name.value = q.name || ""; tel.value = q.tel || ""; email.value = q.email || "";
+    draw();
+  };
+  const person = () => {
+    if (known) return { name: known.name, tels: telSel ? [telSel.value] : known.tels, emails: mailSel ? [mailSel.value] : known.emails };
+    const tv = tel.value.replace(/[^\d+]/g, ""), ev = email.value.trim();
+    return { name: name.value.trim(), tels: tv.length >= 6 ? [tv] : [], emails: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ev) ? [ev] : [] };
+  };
+  // The ways offered: on a phone, its SMS app first (when there is a number), WhatsApp, email, the Share
+  // menu; on a computer, which has no SMS app, WhatsApp (web or app), Signal, email, or the link copied.
+  const ways = (p) => {
+    const t0 = p.tels[0], m0 = p.emails[0], intl = t0 ? intlPhone(t0) : null;
+    if (mobile) return [t0 && "sms", intl && "wa", m0 && "email", canShare && "other",
+      !t0 && !m0 && !canShare && "sms", !t0 && !m0 && !canShare && "email"].filter(Boolean);
+    const mac = /Macintosh/.test(navigator.userAgent); // Messages on a Mac sends SMS through the iPhone
+    return [...(m0 && !t0 ? ["email", "wa"] : ["wa"]), intl && "signal", t0 && mac && "sms", !t0 && !m0 && "email", "copy"].filter(Boolean);
+  };
+  const LABEL = { sms: "write.startSms", wa: "write.startWa", email: "write.startEmail", other: "write.startOther", signal: "write.startSignal", copy: "write.startCopy" };
   const start = async (how, e) => {
+    const p = person();
+    if (!known && !p.name && !p.tels.length && !p.emails.length) { name.focus(); return; }
     const msg = text.value.trim();
     if (!msg) { text.focus(); return; }
-    const label = e.target.textContent;
-    e.target.disabled = true;
-    e.target.textContent = t("write.preparing"); // at once: the link takes a moment (keys, a relay)
-    const tel = telSel?.value || p.tels[0], email = mailSel?.value || p.emails[0];
-    const contact = how === "email" ? { name: p.name, email } : tel ? { name: p.name, tel } : { name: p.name, email };
-    const r = await client.createInvite({ label: p.name, contact, text: msg });
-    if (!r) { e.target.disabled = false; e.target.textContent = label; return; }
+    // A computer opens WhatsApp or Signal in a new tab: opened now, at the tap (later, it would be blocked).
+    const win = !mobile && (how === "wa" || how === "signal") ? window.open("", "_blank") : null;
+    const b = e.currentTarget, label = b.textContent;
+    b.disabled = true;
+    b.textContent = t("write.preparing"); // at once: the link takes a moment (keys, a relay)
+    const contact = { name: p.name || p.tels[0] || p.emails[0] };
+    if (how !== "email" && p.tels[0]) contact.tel = p.tels[0];
+    if ((how === "email" || !p.tels[0] || !known) && p.emails[0]) contact.email = p.emails[0];
+    const r = await client.createInvite({ label: contact.name, contact, text: msg });
+    if (!r) { win?.close(); b.disabled = false; b.textContent = label; return; }
     const rec = client.invites.find((i) => i.id === r.id);
-    rec.via = how; // the app chosen to send it: the "not sent yet" card reopens that one
+    rec.via = how; // the app chosen to send it: "send again" reopens that one
     await setLinkSent(r.id, false);
-    const txt = inviteTexts(rec);
     go({ name: "pending", id: r.id });
-    if (how === "other") { try { await navigator.share({ text: txt.sms }); } catch {} return; }
+    const txt = inviteTexts(rec);
+    if (how === "other" || how === "copy") {
+      try {
+        if (how === "other") await navigator.share({ text: txt.sms });
+        else { await navigator.clipboard.writeText(txt.sms); notices.push(t("write.copied")); }
+        await setLinkSent(r.id, true); // shared, or copied to paste: done here
+        render();
+      } catch {}
+      return;
+    }
     const way = linkHref(rec);
-    if (way?.text) { try { await navigator.clipboard.writeText(way.text); } catch {} } // some SMS apps ignore the body
-    if (way) location.href = way.href;
+    if (!way) return;
+    if (way.text) { try { await navigator.clipboard.writeText(way.text); } catch {} } // some SMS apps ignore the body
+    watchReturn(r.id);
+    if (win) win.location.href = way.href; else location.href = way.href;
   };
-  // Echo prepares the message with its link; the person sends it, from the app they choose.
-  const first = p.tels.length ? "sms" : "email";
-  const choice = (how, key) => h("button", { class: how === first ? "primary big" : "button", onclick: (e) => start(how, e) }, t(key));
-  const sms = p.tels.length ? choice("sms", "write.startSms") : null;
-  const wa = p.tels.length && intlPhone(p.tels[0]) ? choice("wa", "write.startWa") : null;
-  const mail = p.emails.length ? choice("email", "write.startEmail") : null;
-  const other = canShare ? choice("other", "write.startOther") : null;
+  const actions = h("div", { class: "actions stack" });
+  function draw() {
+    const list = ways(person());
+    actions.replaceChildren(...list.map((how, i) => [
+      how === "email" && mailSel ? [h("label", { for: "wmail" }, t("write.address")), mailSel] : null,
+      h("button", { type: "button", class: i === 0 ? "primary big" : "button", onclick: (e) => start(how, e) }, t(LABEL[how]))]).flat(2).filter(Boolean));
+  }
+  draw();
+  if (!known) queueMicrotask(draw); // after a re-render has put back what was typed
+  const pick = !known && !inApp && canPick && !usingContacts() ? h("button", { type: "button", onclick: async () => {
+    try {
+      const can = await navigator.contacts.getProperties?.().catch(() => null) || ["name", "tel", "email"];
+      const res = await navigator.contacts.select(["name", "tel", "email"].filter((x) => can.includes(x)), { multiple: false });
+      fill(res.map((c) => ({ name: c.name?.[0] || "", tel: c.tel?.[0] || "", email: c.email?.[0] || "" })));
+    } catch (x) { if (x?.name !== "AbortError") console.warn(x); }
+  } }, icon("users", "inline"), t("compose.pickContact")) : null;
+  if (pre?.people?.length) queueMicrotask(() => fill(pre.people));
   return [
-    h("header", { class: "bar chat-bar" }, back({ name: "person", p }),
-      h("span", { class: "title-button static" }, avatar(p.name, null, { small: true }), h("span", { class: "tb-text" }, h("span", { class: "title" }, p.name)))),
+    h("header", { class: "bar chat-bar" }, back(view.from || (known ? { name: "person", p: known } : { name: "home" })),
+      known
+        ? h("span", { class: "title-button static" }, avatar(known.name, null, { small: true }), h("span", { class: "tb-text" }, h("span", { class: "title" }, known.name)))
+        : h("h1", {}, t("compose.title"))),
     h("section", { class: "card write" },
+      pick,
+      known ? null : [h("label", { for: "wname" }, t("compose.toWhom")), name,
+        h("label", { for: "wphone" }, t("compose.phone")), tel,
+        h("label", { for: "wemail" }, t("compose.email")), email,
+        h("label", { for: "wtext" }, t("compose.message"))],
       telSel ? [h("label", { for: "wtel" }, t("write.number")), telSel] : null,
       text,
       h("p", { class: "you-send" }, t("write.youSend")),
-      h("div", { class: "actions stack" }, sms, wa,
-        mailSel ? [h("label", { for: "wmail" }, t("write.address")), mailSel] : null,
-        mail, other),
+      actions,
       h("p", { class: "hint" }, t("write.hint"))),
   ];
 }
@@ -2247,7 +2415,7 @@ const onlyOne = () => {
 // Where the app goes once it has everything: the person was about to write to someone → the contacts
 // (asked first), else the one conversation taken, else the list.
 const afterHandoff = (link) => {
-  if (link.handoffNext === "write") return usingContacts() ? { name: "contacts" } : contactsWay() === "app" ? { name: "contactsAsk" } : { name: "compose" };
+  if (link.handoffNext === "write") return usingContacts() ? writeTarget() : contactsWay() === "app" ? { name: "contactsAsk" } : { name: "write" };
   return onlyOne() || { name: "home" };
 };
 function renderTransferIn() {
@@ -2285,11 +2453,11 @@ const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify", "contacts", "
 const VIEWS = {
   home: renderHome, archived: renderArchived, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
-  linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
+  member: renderMember, linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
 
 let lastViewKey = "";
-const viewKey = () => [view.name, view.id, view.joinId, view.invite?.s, view.groupId, view.offer?.s, view.linkId, view.person].join("|");
+const viewKey = () => [view.name, view.id, view.joinId, view.invite?.s, view.groupId, view.offer?.s, view.linkId, view.person, view.pick, view.p?.name].join("|");
 
 // The open conversation's hue (Prairie) for the screens that belong to it.
 function viewHue() {
@@ -2363,7 +2531,7 @@ function render() {
 // Re-render on data changes, except on the screens where the user is filling a form or sending links.
 function onChange() {
   if (ui.sheet || ui.panel) return; // a menu or form is open: do not rebuild the screen under the finger
-  if (["compose", "send", "newgroup", "security"].includes(view.name)) return;
+  if (["compose", "send", "newgroup", "security", "write"].includes(view.name)) return;
   if ((view.name === "linkconfirm" && !view.linkId) || (view.name === "linknew" && !view.id)) return; // being filled in
   render();
 }
@@ -2931,7 +3099,7 @@ async function start() {
     const tin = await client.store.get("transferIn").catch(() => null);
     if (tin) {
       await client.store.del("transferIn");
-      go(tin.next === "write" ? (usingContacts() ? { name: "contacts" } : { name: "contactsAsk" }) : onlyOne() || { name: "home" });
+      go(tin.next === "write" ? (usingContacts() ? writeTarget() : { name: "contactsAsk" }) : onlyOne() || { name: "home" });
     }
   }
   window.addEventListener("hashchange", () => { if (reinstallAsked()) return; const tm = fromHash(); if (tm) { if (!client.me) takeIn(tm); return; } if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
@@ -2959,7 +3127,7 @@ async function takeShared() {
   const cards = [s.card, s.text].filter((x) => typeof x === "string" && /BEGIN:VCARD/i.test(x)).join("\n");
   const words = [s.title, s.text, s.url].filter((x) => typeof x === "string" && x && !/BEGIN:VCARD/i.test(x));
   const people = parseVCards(cards);
-  go({ name: "compose", prefill: { people, text: [...new Set(words)].join("\n").slice(0, 2000) } });
+  go({ name: "write", prefill: { people, text: [...new Set(words)].join("\n").slice(0, 2000) } });
 }
 
 start().catch((e) => {

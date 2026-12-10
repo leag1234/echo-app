@@ -1885,6 +1885,8 @@ export class Client {
     const add = await processKeyPackage({ context: this.csOf(state).ctx, state, keyPackage });
     inv.status = "used";
     inv.convId = conv.id;
+    // Who came in with this invitation: the member's page shows the number or address it was sent to.
+    inv.person = hex(keyPackage.leafNode.signaturePublicKey).slice(0, 16);
     let res;
     try {
       res = await this._commit(conv, [add]); // waiting requests ride along in the same commit

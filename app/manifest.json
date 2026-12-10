@@ -1,6 +1,6 @@
 {
 "files": {
-"app.css": "PH3HM41G5DnskuInYDp8LThzWnVdAcAlAdUnQLNST/Q=",
+"app.css": "ieMX11vI/9i4PWxd45hBOKeuuRgS3MGsSKKzhIesd68=",
 "app.webmanifest": "WRiZA2NHxl8VMGhQU+Ii3qfR9X1yT1kFqALb0AeHPdw=",
 "boot.js": "VMH8SAsH8rzo1/l2pf5Uo19TZwQ3L8X+RCgzsNArR0s=",
 "favicon.ico": "cTfP6blLNqNYXdOKAsw7NjAr7qXy9L9lRPpKHekCqYg=",
@@ -23,17 +23,17 @@
 "index.html": "iy7TtpsbyHjaXcDS4KtZFvVtrTzsBgpqaLiPtyAHaZE=",
 "src/call.js": "CZxHuM+p4DJe8Q4YViFt09WTFwgVaIHUyiU7fcdcTAg=",
 "src/i18n.js": "iwAUnTxxvBrhsPQZcfg5tffUC/PJgyeJaUJyIrUoRfA=",
-"src/i18n/de.js": "47O/drHQ4IgHnfT/1p1agB8MZD3CTsrXni8VmTaDIU4=",
-"src/i18n/en.js": "2Dc/DAgQwC0r4aVG6pm7jp0Qoj53uQzdd3GPP34Oe6U=",
-"src/i18n/es.js": "ZYI1nlaznOT1Bo6bh8Y9oJo4IPH6Qz9WpNC1I4oFku4=",
-"src/i18n/fr.js": "1Tys7RfE/JpzIBfEJqv7kjOErbkaGGjewCXyDtRoMQo=",
-"src/i18n/it.js": "vYgzNMrzTSE4zCWDRtKDzawLtWNopahzKTWs0p/e0EM=",
-"src/i18n/nl.js": "C+gxTw/wmAvRxi4DeUauA+SMV90W2nkBB9EOKy44r/M=",
-"src/i18n/zh.js": "tdn8dlj1Sd3lwlF2FTUBx2LI/+NCr9mTI/3V6KbHW90=",
-"src/main.js": "G9AUnONnUioAW8QUocXae604jasOXCZUP/brts64Mm0=",
+"src/i18n/de.js": "xRvPzV3KKof1JEYdvdCax8ysfwnPgSuE60Yi1Xfkvgo=",
+"src/i18n/en.js": "Hue5f1b0Nzh3MkSIZ0pYjkwMnwzA1JtVQ8CXgWBtwbQ=",
+"src/i18n/es.js": "Ssij7mqxWX34saVKJzx219kTA24ltOsgc6wb/qbmOiQ=",
+"src/i18n/fr.js": "GFlYZGSqI94dXdFy9bwdy1SDd9vvr+vcxSdQ8yhXFnQ=",
+"src/i18n/it.js": "8TGkn/kA6d8ACd9QOx4On4R9rF8YqjUqQ3LUfDd0Nsk=",
+"src/i18n/nl.js": "acb8boGaLJ70m2eNu2JBrCjlovYNThmNXICf0PH9FNA=",
+"src/i18n/zh.js": "XA7/NROzpLg1gjf0F8/J4G19XBuKxLQS3sBHquwpg8A=",
+"src/main.js": "PvNnYWGJmuAHoltgpQFUH/k3s8/VnF1zX/mmEoGuQF8=",
 "src/media.js": "CDmfV8wnCvcyCW5Y2whCnqINrskqT+AiBPJM22L39S4=",
 "src/nostr.js": "G+cJC+Oes9UT028Q2H0O94Q0+h9W/6/2oHGUdUecilg=",
-"src/proto.js": "VnOSJErXHVyLKBVLXic6v2s6WSlm+707RjsidfF0xag=",
+"src/proto.js": "eiSOuxODg/SeSedy/eQUaHb96523czUZkbQl976qEQw=",
 "src/push.js": "o2KcxwEv+Oa0gDiM9BMSeJr43hoA466NkZQK4rUwIs8=",
 "src/scan.js": "EKs16sX48mygXknc5Y50tdLQq+pALFhqnEBDtq03do0=",
 "src/store.js": "iPkZ1iLxNNOw4zfbGXO6Wiu1Y6j9X4CxlASpVvEbbvg=",
@@ -297,5 +297,5 @@
 "vendor/ts-mls/src/welcome.js": "R7vOJQBlwkaVqE1Hf4TsICgV0ZVOiwZy0DT1xyex27U=",
 "vendor/ts-mls/src/wireformat.js": "7y2AYYw0E8Iic+BdUuX3AHwbXwWU+GUHydVkHis67I0="
 },
-"seq": 1796901920
+"seq": 1796910078
 }
