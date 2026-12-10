@@ -93,7 +93,7 @@ function seal(cls = "") {
 function onErase(gone) {
   for (const x of gone) {
     const f = x.file?.x;
-    if (f && blobUrls.has(f)) { URL.revokeObjectURL(blobUrls.get(f)); blobUrls.delete(f); blobLoads.delete(f); waveforms.delete(f); }
+    if (f && blobUrls.has(f)) { URL.revokeObjectURL(blobUrls.get(f)); blobUrls.delete(f); blobFiles.delete(f); blobLoads.delete(f); waveforms.delete(f); }
   }
 }
 // The app's logo (the dragonfly icon): welcome, invitations, empty states.
@@ -361,14 +361,20 @@ function avatarPicker(current, onPick, { none = false } = {}) {
 
 // --- attachments ----------------------------------------------------------------------------
 const blobUrls = new Map(); // file hash -> object URL of the decrypted file
+// file hash -> the decrypted file itself: read from here, never by fetching its object URL (the page's
+// Content-Security-Policy has no "blob:" in connect-src, so such a fetch fails in the real app).
+const blobFiles = new Map();
+const fileBytes = async (f) => { await fileUrl(f); return new Uint8Array(await blobFiles.get(f.x).arrayBuffer()); };
 const blobLoads = new Map(); // file hash -> pending load
 const fmtSize = (n) => (n > 1048576
   ? t("common.sizeMB", { n: new Intl.NumberFormat(formatLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n / 1048576) })
   : t("common.sizeKB", { n: Math.max(1, Math.round(n / 1024)) }));
 function fileUrl(f) {
   if (!blobLoads.has(f.x)) blobLoads.set(f.x, client.loadFile(f).then((bytes) => {
-    const url = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+    const blob = new Blob([bytes], { type: f.mime });
+    const url = URL.createObjectURL(blob);
     blobUrls.set(f.x, url);
+    blobFiles.set(f.x, blob);
     return url;
   }).catch((e) => { blobLoads.delete(f.x); throw e; }));
   return blobLoads.get(f.x);
@@ -414,7 +420,7 @@ function attachment(m) {
       const u = await fileUrl(f);
       note.textContent = "";
       if (isVideo) { b.disabled = false; openViewer(f, u, "video"); return; }
-      if (inApp && window.EchoAndroid?.fileStart) { await openInApp(f, u); b.disabled = false; return; }
+      if (inApp && window.EchoAndroid?.fileStart) { await openInApp(f); b.disabled = false; return; }
       if (win) win.location.href = u;
       else { const a = h("a", { href: u, download: f.name }); document.body.append(a); a.click(); a.remove(); }
       b.replaceWith(h("span", { class: "actions" },
@@ -437,7 +443,7 @@ function openViewer(f, url, kind) {
     ? h("video", { class: "viewer-media", src: url, controls: true, autoplay: true, playsinline: true })
     : h("img", { class: "viewer-media", src: url, alt: f.name || "" });
   const save = inApp && window.EchoAndroid?.fileStart
-    ? h("button", { type: "button", class: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await openInApp(f, url); } finally { e.currentTarget.disabled = false; } } }, t("viewer.openWith"))
+    ? h("button", { type: "button", class: "button", onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await openInApp(f); } catch (x) { notices.push(errText(x)); render(); } finally { b.disabled = false; } } }, t("viewer.openWith"))
     : h("a", { class: "button", href: url, download: f.name || (kind === "video" ? "video" : "photo") }, t("viewer.download"));
   viewerEl = h("div", { class: "viewer", role: "dialog", "aria-modal": "true", "aria-label": f.name || "",
     onclick: (e) => { if (e.target === viewerEl || e.target.classList.contains("viewer-stage")) closeViewer(); } },
@@ -451,8 +457,8 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && viewerEl
 
 // The Android app: a received file goes, decrypted, to Echo's cache in pieces through the bridge, then
 // opens with the app the person picks (MainActivity.fileOpen).
-async function openInApp(f, url) {
-  const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+async function openInApp(f) {
+  const bytes = await fileBytes(f);
   const A = window.EchoAndroid;
   if (!A.fileStart(f.name || "file")) throw new Error(t("chat.openFailed"));
   const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
@@ -468,7 +474,7 @@ const waveforms = new Map(); // file hash -> 32 levels 0..1
 async function waveform(f, url) {
   if (waveforms.has(f.x)) return waveforms.get(f.x);
   const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-  const buf = await (await fetch(url)).arrayBuffer();
+  const buf = blobFiles.has(f.x) ? await blobFiles.get(f.x).arrayBuffer() : (await fileBytes(f)).buffer;
   const audio = await new Ctx(1, 1, 44100).decodeAudioData(buf);
   const data = audio.getChannelData(0), step = Math.max(1, Math.floor(data.length / 32));
   const levels = Array.from({ length: 32 }, (_, i) => {
