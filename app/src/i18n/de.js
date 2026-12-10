@@ -91,6 +91,8 @@ export default {
   "mention.notify": "{name} hat Sie erwähnt · {group}",
   "profile.photo": "Foto",
   "profile.photoPreparing": "Foto wird vorbereitet…",
+  "profile.selfie": "Selfie aufnehmen",
+  "profile.choosePhoto": "Foto auswählen",
   "chat.playVideo": "Video abspielen",
   "chat.otherDevice": "anderes Gerät", // "sent from" a device with no name
   "chat.sending": "Wird gesendet …",

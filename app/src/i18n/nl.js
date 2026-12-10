@@ -91,6 +91,8 @@ export default {
   "mention.notify": "{name} heeft je vermeld · {group}",
   "profile.photo": "Foto",
   "profile.photoPreparing": "Foto voorbereiden…",
+  "profile.selfie": "Selfie maken",
+  "profile.choosePhoto": "Foto kiezen",
   "chat.playVideo": "Video afspelen",
   "chat.otherDevice": "een ander apparaat",
   "chat.sending": "Versturen…",

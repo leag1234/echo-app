@@ -700,7 +700,10 @@ button.sender { background: none; min-height: 0; border-radius: var(--radius-s, 
 /* Profile photo as an avatar */
 .avatar.photo { overflow: hidden; padding: 0; background: var(--surface-2); }
 .avatar.photo img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit; }
-.pick.photo-pick { overflow: hidden; padding: 0; color: var(--text-muted); }
+.avatar-picks .pick.photo-pick { overflow: hidden; padding: 0; background: var(--primary); color: var(--on-primary); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+.photo-pick-label { font-size: 0.68rem; font-weight: 600; line-height: 1; }
+.photo-ways { margin-top: var(--space-2); }
+.photo-ways[hidden] { display: none; }
 .pick.photo-pick img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
-.pick.photo-pick .i { width: 1.5rem; height: 1.5rem; }
+.pick.photo-pick .i { width: 1.35rem; height: 1.35rem; }
 .avatar-picks .pick.photo-pick.on { box-shadow: none; outline: 2px solid var(--primary); outline-offset: 2px; } /* the photo covers an inset ring */

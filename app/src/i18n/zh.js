@@ -92,6 +92,8 @@ export default {
   "mention.notify": "{name} 提到了你 · {group}",
   "profile.photo": "照片",
   "profile.photoPreparing": "正在准备照片…",
+  "profile.selfie": "自拍",
+  "profile.choosePhoto": "选择照片",
   "chat.playVideo": "播放视频",
   "chat.otherDevice": "另一台设备", // "sent from" a device with no name
   "chat.sending": "发送中…",

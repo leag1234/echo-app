@@ -345,6 +345,8 @@ function renderOnboarding() {
 }
 
 // Emoji avatars: updated in place (a re-render would lose what is being typed next to it).
+// A camera to take a selfie: the Android app, or a phone's browser (an <input capture> opens it).
+const canCamera = () => inApp || mobile;
 // One's own avatar: the photo if there is one, else the emoji (or the initial).
 const myAvatar = () => (client.me.photo ? `data:image/png;base64,${client.me.photo}` : client.me.avatar);
 function avatarPicker(current, onPick, { none = false } = {}) {
@@ -876,6 +878,7 @@ function renderPanel() {
     // camera: the camera app at once (<input capture>: phones' browsers, and MainActivity.takePhoto in the app).
     const pick = (accept, camera = false) => {
       const el = document.getElementById("filepick"); ui.panel = null;
+      window.EchoAndroid?.frontCamera?.(false); // the back camera, here
       if (el) { el.accept = accept; if (camera) el.setAttribute("capture", "environment"); else el.removeAttribute("capture"); el.click(); }
       render();
     };
@@ -2945,16 +2948,29 @@ function profileCard() {
   drawHead();
   // "Photo": a picture of the phone, made tiny (64 px, 16 colours, 1.5 KB at most) to travel in messages.
   const note = h("p", { class: "hint", role: "status" });
-  const pickFile = h("input", { type: "file", accept: "image/*", hidden: true, onchange: async () => {
-    const f = pickFile.files[0];
-    pickFile.value = "";
+  const take = async (input) => {
+    const f = input.files[0];
+    input.value = "";
+    ways.hidden = true;
     if (!f) return;
     note.textContent = t("profile.photoPreparing");
-    try { photo = await avatarPhoto(f); note.textContent = ""; picks.querySelectorAll(".pick").forEach((x) => { x.classList.remove("on"); x.setAttribute("aria-checked", "false"); }); photoTile.classList.add("on"); photoTile.setAttribute("aria-checked", "true"); drawPhotoTile(); drawHead(); }
-    catch (e) { note.textContent = errText(e); }
-  } });
-  const photoTile = h("button", { type: "button", class: `pick photo-pick${photo ? " on" : ""}`, role: "radio", "aria-checked": photo ? "true" : "false", "aria-label": t("profile.photo"), onclick: () => pickFile.click() });
-  const drawPhotoTile = () => photoTile.replaceChildren(photo ? h("img", { src: `data:image/png;base64,${photo}`, alt: "" }) : icon("camera"));
+    try {
+      photo = await avatarPhoto(f);
+      note.textContent = "";
+      picks.querySelectorAll(".pick").forEach((x) => { x.classList.remove("on"); x.setAttribute("aria-checked", "false"); });
+      photoTile.classList.add("on"); photoTile.setAttribute("aria-checked", "true");
+      drawPhotoTile(); drawHead();
+    } catch (e) { note.textContent = errText(e); }
+  };
+  // Two ways: a selfie (the front camera) or a picture of the phone.
+  const pickFile = h("input", { type: "file", accept: "image/*", hidden: true, onchange: () => take(pickFile) });
+  const selfieFile = h("input", { type: "file", accept: "image/*", capture: "user", hidden: true, onchange: () => take(selfieFile) });
+  const ways = h("div", { class: "actions photo-ways", hidden: true },
+    canCamera() ? h("button", { type: "button", onclick: () => { window.EchoAndroid?.frontCamera?.(true); selfieFile.click(); } }, icon("camera", "inline"), t("profile.selfie")) : null,
+    h("button", { type: "button", onclick: () => { window.EchoAndroid?.frontCamera?.(false); pickFile.click(); } }, icon("image", "inline"), t("profile.choosePhoto")));
+  const photoTile = h("button", { type: "button", class: `pick photo-pick${photo ? " on" : ""}`, role: "radio", "aria-checked": photo ? "true" : "false", "aria-label": t("profile.photo"),
+    onclick: () => { if (canCamera()) ways.hidden = !ways.hidden; else pickFile.click(); } });
+  const drawPhotoTile = () => photoTile.replaceChildren(...(photo ? [h("img", { src: `data:image/png;base64,${photo}`, alt: "" })] : [icon("camera"), h("span", { class: "photo-pick-label" }, t("profile.photo"))]));
   drawPhotoTile();
   const picks = avatarPicker(photo ? undefined : chosen, (a) => { chosen = a; photo = null; photoTile.classList.remove("on"); photoTile.setAttribute("aria-checked", "false"); drawPhotoTile(); drawHead(); }, { none: true });
   picks.prepend(photoTile);
@@ -2963,7 +2979,7 @@ function profileCard() {
       h("div", {}, h("p", { class: "row-title" }, client.me.name), h("p", { class: "hint" }, t("settings.profileHint")))),
     h("label", { for: "pname" }, t("settings.firstName")), name,
     h("p", { class: "label" }, t("common.avatar")),
-    picks, pickFile, note,
+    picks, ways, pickFile, selfieFile, note,
     h("button", { class: "primary", onclick: async () => { await client.setProfile({ name: name.value.trim(), avatar: chosen, photo }); saved.hidden = false; go({ name: "security" }); } }, t("settings.save")),
     saved,
     h("p", { class: "hint" }, t("settings.profileChangeHint")));
