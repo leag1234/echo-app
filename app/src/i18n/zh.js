@@ -49,6 +49,17 @@ export default {
 
   // --- conversation list ----------------------------------------------------------------------
   "home.title": "聊天",
+  "conv.actions": "对话操作",
+  "conv.archive": "归档",
+  "conv.unarchive": "取消归档",
+  "conv.delete": "删除对话",
+  "conv.deleteConfirm": "删除与 {name} 的对话？消息会从这部手机上删除。{name} 保留自己的消息，但之后发来的消息不会再到达这里。",
+  "conv.deleteGroupConfirm": "退出并删除群组“{name}”？消息会从这部手机上删除。",
+  "conv.deleteYes": "删除",
+  "home.archived": "已归档（{n}）",
+  "archived.title": "已归档",
+  "archived.empty": "没有已归档的对话。",
+  "archived.hint": "有新消息时，已归档的对话会回到列表中。长按可取消归档。",
   "home.newGroup": "新建群组",
   "home.emptyTitle": "发出你的第一条加密消息",
   "home.emptyHint": "选个人写点什么：对方会通过短信或邮件收到一个链接，在浏览器中阅读并回复你。",

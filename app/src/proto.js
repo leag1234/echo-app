@@ -1314,6 +1314,27 @@ export class Client {
       this.onChange();
     });
   }
+  // Archived: out of the list of conversations (under "Archived"), back in it with a new message.
+  async setArchived(convId, on) {
+    const conv = this.convs.find((c) => c.id === convId);
+    if (!conv || !!conv.archived === !!on) return;
+    if (on) conv.archived = true; else delete conv.archived;
+    await this.save();
+  }
+  // Deleted from this device: its messages and keys. A group is left first (its members are told); the
+  // other person of a 1:1 keeps their messages, and what they write next no longer reaches this device.
+  async deleteConv(convId) {
+    const conv = this.convs.find((c) => c.id === convId);
+    if (!conv) return;
+    if (conv.kind === "group" && conv.myIndex !== 0 && !conv.removed && !conv.left) await this.leaveGroup(convId);
+    await this.enqueue(async () => {
+      this.convs = this.convs.filter((c) => c.id !== convId);
+      this.invites = this.invites.filter((i) => i.convId !== convId);
+      this.joins = this.joins.filter((j) => j.convId !== convId);
+      await this.save();
+      await this.resubscribe();
+    });
+  }
   async setBlocked(convId, blocked) {
     const conv = this.convs.find((c) => c.id === convId);
     if (!conv) return;

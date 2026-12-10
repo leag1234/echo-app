@@ -838,8 +838,12 @@ function renderPanel() {
 }
 
 // Long press, right click: react, reply, copy.
+// Lifting the finger after a long press "taps" what is now under it, the sheet's backdrop: that tap must
+// not close the sheet it just opened.
+const justOpened = () => Date.now() - (ui.sheetAt || 0) < 700;
 function openSheet(conv, m) {
   ui.sheet = { convId: conv.id, msgId: m.id };
+  ui.sheetAt = Date.now();
   buzz(10);
   render();
 }
@@ -849,7 +853,7 @@ function renderSheet() {
   const m = conv?.messages.find((x) => x.id === ui.sheet.msgId);
   if (!m) { ui.sheet = null; return null; }
   const close = () => { ui.sheet = null; render(); };
-  return h("div", { class: "sheet-backdrop", "data-hue": hueOf(conv), onclick: (e) => { if (e.target === e.currentTarget) close(); } },
+  return h("div", { class: "sheet-backdrop", "data-hue": hueOf(conv), onclick: (e) => { if (e.target === e.currentTarget && !justOpened()) close(); } },
     h("div", { class: "sheet", role: "dialog", "aria-label": t("chat.messageActions") },
       h("p", { class: "sheet-preview" }, snippet(m) || t("chat.placeholder")),
       h("div", { class: "sheet-reactions" }, REACTIONS.map((e) => h("button", { type: "button", class: `react-btn${m.reactions?.[e]?.includes(conv.myPerson) ? " on" : ""}`, "aria-label": t("chat.react", { emoji: e }),
@@ -877,6 +881,15 @@ function messageList(items, opts = {}) {
   const list = h("ol", { class: "messages", role: "log", "aria-live": "polite", "aria-label": t("chat.messages") }, ...out);
   const stick = ui.atBottom;
   queueMicrotask(() => { if (stick) list.scrollTop = list.scrollHeight; });
+  // Photos and videos get their height once loaded (after this): while the person has not scrolled up,
+  // the latest message stays at the bottom, in view.
+  // Only the person's own scrolling counts (the browser also moves it when a photo above gets its height).
+  let pinned = stick, touched = false;
+  for (const e of ["touchstart", "wheel", "pointerdown", "keydown"]) list.addEventListener(e, () => { touched = true; }, { passive: true });
+  list.addEventListener("scroll", () => { if (touched) pinned = list.scrollHeight - list.scrollTop - list.clientHeight < 80; }, { passive: true });
+  const follow = () => { if (pinned) list.scrollTop = list.scrollHeight; };
+  list.addEventListener("load", follow, true);
+  list.addEventListener("loadedmetadata", follow, true);
   return list;
 }
 
@@ -1096,11 +1109,45 @@ function commandChips(conv) {
 }
 
 // --- views: home ---------------------------------------------------------------------------
-function renderHome() {
+// A long press (or a right click) on a conversation of the list: archive it, or delete it.
+function holdFor(onHold) {
+  let timer = null;
+  const stop = () => { clearTimeout(timer); timer = null; };
+  return {
+    oncontextmenu: (e) => { e.preventDefault(); stop(); ui.held = true; onHold(); },
+    onpointerdown: (e) => { if (e.pointerType === "mouse") return; stop(); timer = setTimeout(() => { timer = null; ui.held = true; onHold(); }, 450); },
+    onpointerup: stop, onpointercancel: stop, onpointerleave: stop, onpointermove: (e) => { if (Math.abs(e.movementY) > 4) stop(); },
+  };
+}
+const unlessHeld = (fn) => () => { if (ui.held) { ui.held = false; return; } fn(); };
+function renderConvSheet() {
+  if (!ui.convSheet) return null;
+  const c = client.convs.find((x) => x.id === ui.convSheet.id);
+  if (!c) { ui.convSheet = null; return null; }
+  const close = () => { ui.convSheet = null; render(); };
+  const name = convTitle(c);
+  const group = c.kind === "group";
+  const body = ui.convSheet.confirm ? [
+    h("p", { class: "sheet-preview" }, t(group ? "conv.deleteGroupConfirm" : "conv.deleteConfirm", { name })),
+    h("button", { type: "button", class: "danger", onclick: async () => { ui.convSheet = null; if (view.id === c.id) view = { name: "home" }; await client.deleteConv(c.id); render(); } }, icon("trash-2"), t("conv.deleteYes")),
+    h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")),
+  ] : [
+    h("p", { class: "sheet-preview" }, name),
+    h("button", { type: "button", onclick: async () => { ui.convSheet = null; await client.setArchived(c.id, !c.archived); render(); } }, icon("archive"), t(c.archived ? "conv.unarchive" : "conv.archive")),
+    h("button", { type: "button", class: "danger", onclick: () => { ui.convSheet.confirm = true; render(); } }, icon("trash-2"), t("conv.delete")),
+    h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")),
+  ];
+  return h("div", { class: "sheet-backdrop", onclick: (e) => { if (e.target === e.currentTarget && !justOpened()) close(); } },
+    h("div", { class: "sheet", role: "dialog", "aria-label": t("conv.actions") }, ...body));
+}
+function renderArchived() { return renderHome({ archived: true }); }
+function renderHome({ archived = false } = {}) {
   const lastOf = (c) => c.messages.filter((m) => m.kind !== "system").at(-1);
-  const items = client.convs.slice().sort((a, b) => (b.messages.at(-1)?.ts || b.created) - (a.messages.at(-1)?.ts || a.created));
-  const pending = client.invites.filter((i) => i.status === "pending" && i.kind !== "group");
-  const waiting = client.joins.filter((j) => j.status === "waiting");
+  const all = client.convs.slice().sort((a, b) => (b.messages.at(-1)?.ts || b.created) - (a.messages.at(-1)?.ts || a.created));
+  const items = all.filter((c) => !!c.archived === archived);
+  const archivedCount = archived ? 0 : all.length - items.length;
+  const pending = archived ? [] : client.invites.filter((i) => i.status === "pending" && i.kind !== "group");
+  const waiting = archived ? [] : client.joins.filter((j) => j.status === "waiting");
   const preview = (c) => {
     const m = lastOf(c);
     if (!m) { const last = c.messages.at(-1); return [(last && sysText(last)) || t("home.convOpened")]; }
@@ -1110,7 +1157,23 @@ function renderHome() {
     const ic = snippetIcon(m);
     return [tick, who, ic ? icon(ic, "inline") : null, m.file || m.poll || m.loc ? snippet(m) : m.text];
   };
-  const empty = items.length === 0 && pending.length === 0 && waiting.length === 0;
+  const empty = items.length === 0 && pending.length === 0 && waiting.length === 0 && !archivedCount;
+  if (archived) return [
+    h("header", { class: "bar" }, back(), h("h1", {}, t("archived.title"))),
+    items.length ? null : h("p", { class: "hint" }, t("archived.empty")),
+    h("ul", { class: "list" }, items.map((c) => convRow(c))),
+    h("p", { class: "hint" }, t("archived.hint")),
+  ];
+  function convRow(c) {
+    const peer = c.kind === "group" ? null : c.people?.find((p) => !p.me);
+    const last = lastOf(c);
+    return h("li", {}, h("button", { class: `row${c.unread ? " unread" : ""}${view.id === c.id ? " active" : ""}`, "aria-current": view.id === c.id ? "true" : null,
+      onclick: unlessHeld(() => go({ name: "chat", id: c.id })), ...holdFor(() => { buzz(10); ui.convSheet = { id: c.id }; ui.sheetAt = Date.now(); render(); }) },
+      avatar(convTitle(c), peer?.avatar, { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
+      h("span", { class: "row-main" },
+        h("span", { class: "row-top" }, h("span", { class: "row-title" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null), h("span", { class: "row-time" }, fmtWhen(last?.ts || c.created))),
+        h("span", { class: "row-bottom" }, h("span", { class: "row-sub" }, ...preview(c)), c.unread ? h("span", { class: "count" }, c.unread) : null))));
+  }
   return [
     h("header", { class: "bar home-bar" },
       h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, client.me.avatar, { small: true })),
@@ -1128,15 +1191,7 @@ function renderHome() {
           h("button", { class: "primary big", onclick: () => go(writeTarget()) }, t("home.writeSomeone")))
       : null,
     h("ul", { class: "list" },
-      items.map((c) => {
-        const peer = c.kind === "group" ? null : c.people?.find((p) => !p.me);
-        const last = lastOf(c);
-        return h("li", {}, h("button", { class: `row${c.unread ? " unread" : ""}${view.id === c.id ? " active" : ""}`, "aria-current": view.id === c.id ? "true" : null, onclick: () => go({ name: "chat", id: c.id }) },
-          avatar(convTitle(c), peer?.avatar, { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
-          h("span", { class: "row-main" },
-            h("span", { class: "row-top" }, h("span", { class: "row-title" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null), h("span", { class: "row-time" }, fmtWhen(last?.ts || c.created))),
-            h("span", { class: "row-bottom" }, h("span", { class: "row-sub" }, ...preview(c)), c.unread ? h("span", { class: "count" }, c.unread) : null))));
-      }),
+      items.map((c) => convRow(c)),
       pending.map((i) => h("li", {}, h("button", { class: "row muted", onclick: () => go({ name: "pending", id: i.id }) },
         avatar(i.label, null, { pending: true }),
         h("span", { class: "row-main" },
@@ -1148,6 +1203,9 @@ function renderHome() {
         h("span", { class: "row-main" },
           h("span", { class: "row-top" }, h("span", { class: "row-title" }, j.hello?.g ? j.hello.g.name : j.inviterName), h("span", { class: "row-time" }, fmtWhen(j.created))),
           h("span", { class: "row-sub" }, icon("clock", "inline"), t("home.waitingFor", { name: j.inviterName })))))),
+      archivedCount ? h("li", {}, h("button", { class: "row muted archived-row", onclick: () => go({ name: "archived" }) },
+        h("span", { class: "avatar archived-icon", "aria-hidden": "true" }, icon("archive")),
+        h("span", { class: "row-main" }, h("span", { class: "row-title" }, t("home.archived", { n: archivedCount }))))) : null,
     ),
     empty ? null : h("button", { class: "fab", "aria-label": t("home.writeLabel"), onclick: () => go(writeTarget()) }, icon("pencil"), t("home.write")),
     tabBar(["contacts", "person", "write"].includes(view.name) ? "contacts" : "home"),
@@ -1843,11 +1901,15 @@ const contactsWay = () => (inApp ? "app" : canPickApi && !pickerBroken() ? "pick
 const usingContacts = () => client.prefs.contacts === "on";
 const writeTarget = () => (usingContacts() ? { name: "contacts" } : { name: "compose" });
 const telTail = (x) => String(x || "").replace(/\D/g, "").slice(-9);
+// A mobile number, for an SMS (the app also puts the ones Android marks as mobile first): French ones
+// (06, 07, +33 6, +33 7), and those of the countries whose mobiles start alike; others keep their order.
+const looksMobile = (x) => /^(?:\+33|0033|0)[67]\d{8}$/.test(x) || /^(?:\+32|0)4\d{8}$/.test(x) || /^(?:\+41|0)7\d{8}$/.test(x) || /^(?:\+44|0)7\d{9}$/.test(x) || /^(?:\+49|0)1[5-7]\d{8,9}$/.test(x);
 function cleanBook(list) {
   const mailOk = (x) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x);
+  const mobileFirst = (tels) => [...tels.filter(looksMobile), ...tels.filter((x) => !looksMobile(x))];
   return (Array.isArray(list) ? list : []).slice(0, 20000).map((c) => ({
     name: String(c?.name || "").trim().slice(0, 80),
-    tels: [...new Set((Array.isArray(c?.tels) ? c.tels : []).map((x) => String(x).replace(/[^\d+]/g, "")).filter((x) => x.length >= 6))].slice(0, 6),
+    tels: mobileFirst([...new Set((Array.isArray(c?.tels) ? c.tels : []).map((x) => String(x).replace(/[^\d+]/g, "")).filter((x) => x.length >= 6))]).slice(0, 6),
     emails: [...new Set((Array.isArray(c?.emails) ? c.emails : []).map((x) => String(x).trim().toLowerCase()).filter(mailOk))].slice(0, 6),
   })).filter((c) => c.name && (c.tels.length || c.emails.length)).sort((a, b) => a.name.localeCompare(b.name, formatLocale()));
 }
@@ -1869,14 +1931,19 @@ async function useContacts() {
   await client.setPrefs({ contacts: "on", contactsAsked: true });
   return true;
 }
+// The phone's contacts, read again whenever Echo comes back to the front (a contact added or changed in
+// the Contacts app shows here), at most every 10 seconds.
+let bookReadAt = 0;
+window.echoResumed = () => { if (client?.me && Date.now() - bookReadAt > 10000) loadBook(); };
 async function loadBook() {
-  try { book = cleanBook(await client.store.get("addressBook")); } catch { book = []; }
+  if (!book.length) { try { book = cleanBook(await client.store.get("addressBook")); } catch { book = []; } }
   if (inApp && usingContacts() && window.EchoAndroid?.contactsAllowed?.()) {
+    bookReadAt = Date.now();
     window.EchoContacts.all().then(async (list) => {
       if (!list) return;
       book = cleanBook(list);
       await client.store.set("addressBook", book);
-      if (["contacts", "home"].includes(view.name)) render();
+      if (["contacts", "home", "person", "write"].includes(view.name) && !document.activeElement?.matches?.("textarea, input")) render();
     });
   }
 }
@@ -1968,7 +2035,7 @@ function renderContacts() {
     invited.length ? h("p", { class: "section-title" }, t("contacts.invited", { n: invited.length })) : null,
     invited.length ? h("ul", { class: "list" }, invited.map((i) => row(i.label || t("default.invitation"), t(i.linkSent === false ? "pending.notSentTitle" : "home.notOpened"), avatar(i.label, null, { pending: true }), () => go({ name: "pending", id: i.id })))) : null,
     others.length ? h("p", { class: "section-title" }, t("contacts.notYet", { n: others.length })) : null,
-    others.length ? h("ul", { class: "list" }, others.slice(0, MAX).map((p) => row(p.name, p.tels[0] || p.emails[0], avatar(p.name, null), () => go({ name: "person", p })))) : null,
+    others.length ? h("ul", { class: "list" }, others.slice(0, MAX).map((p) => row(p.name, [p.tels[0], p.emails[0]].filter(Boolean).join(" · "), avatar(p.name, null), () => go({ name: "person", p })))) : null,
     others.length > MAX ? h("p", { class: "hint" }, t("contacts.tooMany", { n: others.length - MAX })) : null,
     q && !onEcho.length && !invited.length && !others.length ? h("p", { class: "hint" }, t("contacts.none")) : null),
     tabBar("contacts"),
@@ -2215,7 +2282,7 @@ function renderFooter() {
 const wide = matchMedia("(min-width: 900px)");
 const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify", "contacts", "person", "write"];
 const VIEWS = {
-  home: renderHome, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
+  home: renderHome, archived: renderArchived, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
   linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
@@ -2276,7 +2343,7 @@ function render() {
   if (content === undefined) return; // the view redirected and rendered already
   const noticeEls = notices.map((n, i) => h("div", { class: "notice", role: "alert" }, n,
     h("button", { class: "link", onclick: () => { notices.splice(i, 1); render(); } }, t("common.ok"))));
-  root.replaceChildren(...[topBar(), h("main", { class: mainClass, "data-hue": mainClass === "view-split" ? null : viewHue() }, ...noticeEls, ...[content].flat()), renderFooter(), renderSheet(), renderPanel()].filter(Boolean));
+  root.replaceChildren(...[topBar(), h("main", { class: mainClass, "data-hue": mainClass === "view-split" ? null : viewHue() }, ...noticeEls, ...[content].flat()), renderFooter(), renderSheet(), renderConvSheet(), renderPanel()].filter(Boolean));
   if (ui.sheet) queueMicrotask(() => document.querySelector(".sheet .react-btn")?.focus()); // keyboard users land in the menu
   const unread = client.convs.reduce((a, c) => a + (c.unread || 0), 0);
   document.title = unread ? `(${unread}) Echo` : "Echo";
@@ -2789,7 +2856,7 @@ async function start() {
     onChange,
     onRelayStatus: (s) => { relayStatus = s; document.getElementById("netbar")?.replaceWith(renderFooter()); },
     onNotice: (n) => { if (!notices.includes(n)) notices = [...notices, n].slice(-4); render(); },
-    onMessage: (conv, m) => notify(conv, m),
+    onMessage: (conv, m) => { if (conv.archived) client.setArchived(conv.id, false); notify(conv, m); },
   });
   client.t = t; // notices and chat lines from the protocol client, in the interface language
   client.onErase = onErase;

@@ -56,6 +56,17 @@ export default {
 
   // --- conversation list ----------------------------------------------------------------------
   "home.title": "Chats",
+  "conv.actions": "Chat actions",
+  "conv.archive": "Archive",
+  "conv.unarchive": "Unarchive",
+  "conv.delete": "Delete chat",
+  "conv.deleteConfirm": "Delete the chat with {name}? Its messages are erased from this phone. {name} keeps theirs, but what they write next will no longer reach you here.",
+  "conv.deleteGroupConfirm": "Leave and delete the group “{name}”? Its messages are erased from this phone.",
+  "conv.deleteYes": "Delete",
+  "home.archived": "Archived ({n})",
+  "archived.title": "Archived",
+  "archived.empty": "No archived chats.",
+  "archived.hint": "An archived chat comes back to the list as soon as a new message arrives. Long press to unarchive it.",
   "home.newGroup": "New group",
   "home.emptyTitle": "Your first sealed message",
   "home.emptyHint": "Pick someone and write: they get a link by text or email, read your message in their browser and reply.",

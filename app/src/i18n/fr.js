@@ -48,6 +48,17 @@ export default {
 
   // --- conversation list ----------------------------------------------------------------------
   "home.title": "Discussions",
+  "conv.actions": "Actions sur la conversation",
+  "conv.archive": "Archiver",
+  "conv.unarchive": "Désarchiver",
+  "conv.delete": "Supprimer la conversation",
+  "conv.deleteConfirm": "Supprimer la conversation avec {name} ? Ses messages sont effacés de ce téléphone. {name} garde les siens, mais ce qu'il ou elle écrira ensuite n'arrivera plus ici.",
+  "conv.deleteGroupConfirm": "Quitter et supprimer le groupe « {name} » ? Ses messages sont effacés de ce téléphone.",
+  "conv.deleteYes": "Supprimer",
+  "home.archived": "Archivées ({n})",
+  "archived.title": "Archivées",
+  "archived.empty": "Aucune conversation archivée.",
+  "archived.hint": "Une conversation archivée revient dans la liste dès qu'un nouveau message arrive. Appui long pour la désarchiver.",
   "home.newGroup": "Nouveau groupe",
   "home.emptyTitle": "Votre premier message scellé",
   "home.emptyHint": "Choisissez quelqu'un, écrivez : il reçoit un lien par SMS ou par email, lit votre message dans son navigateur et vous répond.",

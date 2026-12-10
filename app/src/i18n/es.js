@@ -48,6 +48,17 @@ export default {
 
   // --- conversation list ----------------------------------------------------------------------
   "home.title": "Chats",
+  "conv.actions": "Acciones de la conversación",
+  "conv.archive": "Archivar",
+  "conv.unarchive": "Desarchivar",
+  "conv.delete": "Eliminar la conversación",
+  "conv.deleteConfirm": "¿Eliminar la conversación con {name}? Sus mensajes se borran de este teléfono. {name} conserva los suyos, pero lo que escriba después ya no llegará aquí.",
+  "conv.deleteGroupConfirm": "¿Salir del grupo «{name}» y eliminarlo? Sus mensajes se borran de este teléfono.",
+  "conv.deleteYes": "Eliminar",
+  "home.archived": "Archivadas ({n})",
+  "archived.title": "Archivadas",
+  "archived.empty": "No hay conversaciones archivadas.",
+  "archived.hint": "Una conversación archivada vuelve a la lista en cuanto llega un mensaje nuevo. Mantén pulsado para desarchivarla.",
   "home.newGroup": "Nuevo grupo",
   "home.emptyTitle": "Tu primer mensaje sellado",
   "home.emptyHint": "Elige a alguien y escribe: recibe un enlace por SMS o correo, lee tu mensaje en su navegador y te responde.",

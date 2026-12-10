@@ -48,6 +48,17 @@ export default {
 
   // --- conversation list ----------------------------------------------------------------------
   "home.title": "Chat",
+  "conv.actions": "Azioni sulla conversazione",
+  "conv.archive": "Archivia",
+  "conv.unarchive": "Ripristina dall'archivio",
+  "conv.delete": "Elimina la conversazione",
+  "conv.deleteConfirm": "Eliminare la conversazione con {name}? I messaggi vengono cancellati da questo telefono. {name} conserva i propri, ma ciò che scriverà dopo non arriverà più qui.",
+  "conv.deleteGroupConfirm": "Uscire dal gruppo «{name}» ed eliminarlo? I messaggi vengono cancellati da questo telefono.",
+  "conv.deleteYes": "Elimina",
+  "home.archived": "Archiviate ({n})",
+  "archived.title": "Archiviate",
+  "archived.empty": "Nessuna conversazione archiviata.",
+  "archived.hint": "Una conversazione archiviata torna nell'elenco appena arriva un nuovo messaggio. Tieni premuto per ripristinarla.",
   "home.newGroup": "Nuovo gruppo",
   "home.emptyTitle": "Il tuo primo messaggio sigillato",
   "home.emptyHint": "Scegli qualcuno e scrivi: riceve un link via SMS o email, legge il tuo messaggio nel browser e ti risponde.",

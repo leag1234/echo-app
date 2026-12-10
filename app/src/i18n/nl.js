@@ -48,6 +48,17 @@ export default {
 
   // --- conversation list ----------------------------------------------------------------------
   "home.title": "Chats",
+  "conv.actions": "Acties voor het gesprek",
+  "conv.archive": "Archiveren",
+  "conv.unarchive": "Uit archief halen",
+  "conv.delete": "Gesprek verwijderen",
+  "conv.deleteConfirm": "Het gesprek met {name} verwijderen? De berichten worden van deze telefoon gewist. {name} houdt de eigen berichten, maar wat daarna wordt geschreven, komt hier niet meer aan.",
+  "conv.deleteGroupConfirm": "De groep ‘{name}’ verlaten en verwijderen? De berichten worden van deze telefoon gewist.",
+  "conv.deleteYes": "Verwijderen",
+  "home.archived": "Gearchiveerd ({n})",
+  "archived.title": "Gearchiveerd",
+  "archived.empty": "Geen gearchiveerde gesprekken.",
+  "archived.hint": "Een gearchiveerd gesprek komt terug in de lijst zodra er een nieuw bericht binnenkomt. Lang indrukken om het uit het archief te halen.",
   "home.newGroup": "Nieuwe groep",
   "home.emptyTitle": "Je eerste verzegelde bericht",
   "home.emptyHint": "Kies iemand en schrijf: die krijgt een link via sms of e-mail, leest je bericht in de browser en antwoordt.",

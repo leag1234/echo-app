@@ -48,6 +48,17 @@ export default {
 
   // --- conversation list ----------------------------------------------------------------------
   "home.title": "Chats",
+  "conv.actions": "Aktionen für den Chat",
+  "conv.archive": "Archivieren",
+  "conv.unarchive": "Aus dem Archiv holen",
+  "conv.delete": "Chat löschen",
+  "conv.deleteConfirm": "Den Chat mit {name} löschen? Die Nachrichten werden von diesem Handy gelöscht. {name} behält die eigenen, aber was danach geschrieben wird, kommt hier nicht mehr an.",
+  "conv.deleteGroupConfirm": "Die Gruppe „{name}“ verlassen und löschen? Die Nachrichten werden von diesem Handy gelöscht.",
+  "conv.deleteYes": "Löschen",
+  "home.archived": "Archiviert ({n})",
+  "archived.title": "Archiviert",
+  "archived.empty": "Keine archivierten Chats.",
+  "archived.hint": "Ein archivierter Chat kommt in die Liste zurück, sobald eine neue Nachricht eintrifft. Lange drücken, um ihn zurückzuholen.",
   "home.newGroup": "Neue Gruppe",
   "home.emptyTitle": "Deine erste versiegelte Nachricht",
   "home.emptyHint": "Wähl jemanden aus und schreib los: Die Person bekommt einen Link per SMS oder E-Mail, liest deine Nachricht im Browser und antwortet.",

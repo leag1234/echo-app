@@ -648,3 +648,7 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 .att-link.uploading::after { content: ""; position: absolute; top: 50%; left: 50%; width: 2.5rem; height: 2.5rem; margin: -1.25rem 0 0 -1.25rem; border-radius: 50%; border: 3px solid #fff; border-right-color: transparent; animation: spin 0.8s linear infinite; }
 .msg.preparing .bubble { display: inline-flex; align-items: center; gap: var(--space-2); }
 @media (prefers-reduced-motion: reduce) { .spinner, .att-link.uploading::after { animation-duration: 2.4s; } }
+
+/* "Archived (n)" at the end of the list of conversations, and the delete button of the sheet. */
+.archived-icon { display: grid; place-items: center; background: var(--surface-2); color: var(--text-muted); }
+.sheet > button.danger:not(.react-btn):not(.primary):not(.link):not(.muted) { color: var(--danger); }
