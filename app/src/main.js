@@ -2622,7 +2622,8 @@ async function installUpdate() {
   update.error = r;
   render();
 }
-// Settings (app): the installed version, and a check on request.
+// Settings (app): the installed version, and a check on request. "Update" reads android.json again
+// before downloading (Updater.install): the one read at the last check may describe an older APK.
 function versionCard() {
   const u = updateInfo();
   if (!u) return null;
