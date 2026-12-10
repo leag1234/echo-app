@@ -304,6 +304,9 @@ export { cleanAvatar };
 export const EPHEMERAL_TTLS = [60, 300, 600];
 const EPH_MAX_MS = 24 * 3600000; // never displayed: gone after a day anyway
 const CONTENT_TYPES = [undefined, "file", "card", "poll", "loc"];
+// A profile photo: a small palette PNG in base64 (1.5 KB at most, a little more allowed), nothing else.
+const cleanPic = (d) => (typeof d === "string" && d.length <= 2800 && d.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+=*$/.test(d) ? d : null);
+export { cleanPic };
 // People named with "@" in a group message: their person keys (16 hex), so each one's Echo can tell them.
 const cleanMentions = (a) => { const x = Array.isArray(a) ? [...new Set(a.filter((k) => typeof k === "string" && /^[0-9a-f]{16}$/.test(k)))].slice(0, 50) : []; return x.length ? x : undefined; };
 function cleanPayload(m, now) {
@@ -374,6 +377,9 @@ function cleanPayloadOf(m, now) {
   if (m.t === "push") {
     const target = cleanPushTarget(m.p);
     return target ? { id: m.id, ts, t: m.t, p: target } : null;
+  }
+  if (m.t === "prof") { // one's avatar (emoji or photo), for every conversation, existing ones included
+    return Number.isFinite(m.v) && m.v > 0 ? { id: m.id, ts, t: m.t, a: cleanAvatar(m.a) || null, d: cleanPic(m.d), v: m.v } : null;
   }
   if (m.t === "gone") {
     const to = Array.isArray(m.to) ? m.to.slice(0, 200).map(cleanRef).filter(Boolean) : [];
@@ -1236,9 +1242,15 @@ export class Client {
     this.onChange();
   }
   // Name and avatar go into the credential of each new conversation (existing ones keep theirs).
-  async setProfile({ name, avatar }) {
-    this.me = { ...this.me, name: str(name, 40) || this.me.name, avatar: cleanAvatar(avatar) };
+  async setProfile({ name, avatar, photo }) {
+    const a = cleanAvatar(avatar), d = photo === undefined ? this.me.photo || null : cleanPic(photo);
+    const changed = a !== (this.me.avatar || null) || d !== (this.me.photo || null);
+    this.me = { ...this.me, name: str(name, 40) || this.me.name, avatar: a, photo: d, ...(changed ? { profV: Date.now() } : {}) };
     await this.store.set("me", this.me);
+    if (changed) {
+      for (const c of this.convs) { this.applyProfiles(c); this.enqueue(() => this.sendProfile(c)); }
+      this.enqueue(() => this.save());
+    }
     this.onChange();
   }
 
@@ -2099,6 +2111,32 @@ export class Client {
     conv.people = people; // one entry per person (devices grouped), creator first
     conv.members = people.map((p) => p.name);
     conv.memberByIndex = Object.fromEntries(list.map((m) => [m.index, { name: m.name, key: m.key.slice(0, 16), person: m.person.slice(0, 16), dev: m.dev, avatar: m.avatar, bot: !!m.bot }]));
+    this.applyProfiles(conv);
+    if (this.me?.profV && conv.profKey !== this.profKey(conv)) setTimeout(() => this.enqueue(() => this.sendProfile(conv)), 0);
+  }
+
+  // --- avatar (emoji or photo) in every conversation ------------------------------------------------
+  // The credential of a conversation keeps the avatar it was made with; a change travels as a "prof"
+  // message in each conversation (the photo inline: no file server), sent again when someone joins.
+  // People's latest profile overrides what their credential says.
+  applyProfiles(conv) {
+    const pic = (p) => (p.d ? `data:image/png;base64,${p.d}` : p.a || null);
+    for (const p of conv.people || []) {
+      const prof = p.me && this.me?.profV ? { a: this.me.avatar, d: this.me.photo } : conv.profiles?.[p.person];
+      if (prof) p.avatar = pic(prof);
+    }
+    for (const m of Object.values(conv.memberByIndex || {})) {
+      const prof = conv.profiles?.[m.person];
+      if (prof) m.avatar = pic(prof);
+    }
+  }
+  profKey(conv) { return `${this.me?.profV || 0}|${conv.people?.length || 0}`; }
+  async sendProfile(conv) {
+    if (!this.me?.profV || !conv || conv.removed || conv.left || conv.blocked || !this.convs.includes(conv)) return;
+    const key = this.profKey(conv);
+    if (conv.profKey === key) return;
+    conv.profKey = key;
+    await this._sendControl(conv, { t: "prof", a: this.me.avatar || null, d: this.me.photo || null, v: this.me.profV });
   }
 
   // After a membership change: new safety code (to compare again) and a line in the conversation.
@@ -2155,7 +2193,7 @@ export class Client {
       const now = Date.now();
       const m = cleanPayload(raw, now);
       if (!m) return;
-      if (["react", "rcpt", "edit", "press", "vote", "poll-close", "loc-update", "strict", "gone", "push", "call"].includes(m.t)) return this.onMeta(conv, sender, m);
+      if (["react", "rcpt", "edit", "press", "vote", "poll-close", "loc-update", "strict", "gone", "push", "call", "prof"].includes(m.t)) return this.onMeta(conv, sender, m);
       // Ids are chosen by senders: de-duplicate per sender key, so nobody can shadow someone else's message.
       const uid = `${sender?.key || "?"}:${m.id}`;
       if (conv.messages.some((x) => x.uid === uid)) return;
@@ -2260,6 +2298,17 @@ export class Client {
   // Reactions and receipts change existing messages: never a new message, never unread.
   onMeta(conv, sender, m) {
     const mine = sender?.person && sender.person === conv.myPerson;
+    if (m.t === "prof") {
+      if (!sender?.person) return;
+      conv.profiles ||= {};
+      if ((conv.profiles[sender.person]?.v || 0) >= m.v) return;
+      conv.profiles[sender.person] = { a: m.a, d: m.d, v: m.v };
+      this.applyProfiles(conv);
+      // Changed on another of our devices: here too.
+      if (mine && m.v > (this.me.profV || 0)) { this.me = { ...this.me, avatar: m.a, photo: m.d, profV: m.v }; this.store.set("me", this.me); }
+      this.save();
+      return;
+    }
     if (m.t === "strict") {
       if (conv.kind !== "direct" || !sender?.person) return;
       conv.strict ||= { me: false, peer: false, active: false, ttl: m.ttl };

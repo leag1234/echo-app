@@ -97,6 +97,8 @@ export default {
   "mention.list": "Members to mention",
   "mention.badge": "You were mentioned",
   "mention.notify": "{name} mentioned you · {group}",
+  "profile.photo": "Photo",
+  "profile.photoPreparing": "Preparing the photo…",
   "chat.playVideo": "Play video",
   "chat.otherDevice": "another device", // "sent from" a device with no name
   "chat.sending": "Sending…",
@@ -330,7 +332,7 @@ export default {
   "settings.firstName": "First name",
   "settings.save": "Save",
   "settings.saved": "Saved.",
-  "settings.profileChangeHint": "Your contacts will see the change in new chats.",
+  "settings.profileChangeHint": "Your contacts will see the change in all your chats.",
   "settings.prefsTitle": "Notifications and privacy",
   "settings.language": "Language",
   "settings.notif": "Notifications",

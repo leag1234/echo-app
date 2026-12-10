@@ -1,7 +1,7 @@
 // Echo (OpenContact) web client UI. Plain DOM, no framework, no build step.
 import { Client, decodeInvite, encodeInvite, decodeLinkOffer, b64u, DEFAULT_RELAYS, REACTIONS, isDomain, verifyBotOperator, looksOfficial, EPHEMERAL_TTLS } from "./proto.js";
 import { openStore } from "./store.js";
-import { prepareFile, MAX_FILE_BYTES } from "./media.js";
+import { prepareFile, MAX_FILE_BYTES, avatarPhoto } from "./media.js";
 import { t, setLang, getLang, detectLang, locale, LANGS, formatLocale, hourCycle, setClock, setRegion, REGIONS } from "./i18n.js";
 import { newVapid, PUSH_FORWARDERS, DIRECT_PUSH_HOSTS, newWebPushKeys, validPushEndpoint } from "./push.js";
 import { Calls, RINGTONE_NAMES, DEFAULT_RINGTONE, previewRingtone } from "./call.js";
@@ -110,8 +110,9 @@ const AVATARS = "🦊 🐻 🐼 🦁 🐸 🐙 🦉 🐝 🌻 🚀 🎸 ☕".spl
 const colorIdx = (s) => { let x = 0; for (const ch of String(s || "?")) x = (x * 31 + ch.codePointAt(0)) >>> 0; return x % 8; };
 // Sizes: default 52 (list), small 40 (headers, members), big 64 (invitation, profile), huge 96 (group details).
 function avatar(name, emoji, { group = false, small = false, big = false, huge = false, verified = false, bot = false, pending = false, hue = null } = {}) {
-  const cls = ["avatar", `av-${colorIdx(name) + 1}`, group && "group", small && "small", big && "big", huge && "huge", emoji && "emoji", bot && "bot", pending && "pending", hue && "hued"].filter(Boolean).join(" ");
-  const el = h("span", { class: cls, "aria-hidden": "true", "data-hue": hue }, emoji || [...(name || "?").trim()][0]?.toUpperCase() || "?");
+  const photo = typeof emoji === "string" && emoji.startsWith("data:image/png;base64,"); // a profile photo
+  const cls = ["avatar", `av-${colorIdx(name) + 1}`, group && "group", small && "small", big && "big", huge && "huge", emoji && !photo && "emoji", photo && "photo", bot && "bot", pending && "pending", hue && "hued"].filter(Boolean).join(" ");
+  const el = h("span", { class: cls, "aria-hidden": "true", "data-hue": hue }, photo ? h("img", { src: emoji, alt: "" }) : emoji || [...(name || "?").trim()][0]?.toUpperCase() || "?");
   const wrap = verified || group ? h("span", { class: `avatar-wrap${small ? " small" : ""}${big ? " big" : ""}${huge ? " huge" : ""}` }, el) : el;
   if (verified) wrap.append(h("span", { class: "verified-dot", title: t("verify.verified") }, icon("check")));
   return wrap;
@@ -344,6 +345,8 @@ function renderOnboarding() {
 }
 
 // Emoji avatars: updated in place (a re-render would lose what is being typed next to it).
+// One's own avatar: the photo if there is one, else the emoji (or the initial).
+const myAvatar = () => (client.me.photo ? `data:image/png;base64,${client.me.photo}` : client.me.avatar);
 function avatarPicker(current, onPick, { none = false } = {}) {
   const box = h("div", { class: "avatar-picks", role: "radiogroup", "aria-label": t("common.avatar") });
   const choices = none ? [null, ...AVATARS] : AVATARS;
@@ -1338,7 +1341,7 @@ function renderHome({ archived = false } = {}) {
   }
   return [
     h("header", { class: "bar home-bar" },
-      h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, client.me.avatar, { small: true })),
+      h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, myAvatar(), { small: true })),
       h("h1", { class: "t-title-l" }, t("home.title")),
       client.tor ? h("span", { class: "tor-badge t-label", title: t("tor.badgeTitle") }, icon("shield"), "Tor") : null,
       canScan() ? h("button", { class: "icon-btn", "aria-label": t("scan.title"), title: t("scan.title"), onclick: () => go({ name: "scan" }) }, icon("qr-code")) : null),
@@ -2278,7 +2281,7 @@ function renderContacts() {
   if (!pick) ui.pickFocused = false;
   return [
     pick ? h("header", { class: "bar" }, back(), h("h1", {}, t("compose.title"))) : h("header", { class: "bar home-bar" },
-      h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, client.me.avatar, { small: true })),
+      h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, myAvatar(), { small: true })),
       h("h1", { class: "t-title-l" }, t("contacts.title"))),
     !usingContacts() && androidBrowser ? h("section", { class: "card" },
       h("p", { class: "row-title" }, t("contacts.useCardTitle")), h("p", { class: "hint" }, t("contacts.inApp")),
@@ -2935,14 +2938,33 @@ function themeCards() {
 function profileCard() {
   const name = h("input", { id: "pname", maxlength: 40, value: client.me.name, autocomplete: "given-name" });
   let chosen = client.me.avatar || null;
+  let photo = client.me.photo || null; // base64 PNG, or null
   const saved = h("p", { class: "ok-text", hidden: true }, t("settings.saved"));
+  const head = h("span", {});
+  const drawHead = () => head.replaceChildren(avatar(client.me.name, photo ? `data:image/png;base64,${photo}` : chosen, { big: true }));
+  drawHead();
+  // "Photo": a picture of the phone, made tiny (64 px, 16 colours, 1.5 KB at most) to travel in messages.
+  const note = h("p", { class: "hint", role: "status" });
+  const pickFile = h("input", { type: "file", accept: "image/*", hidden: true, onchange: async () => {
+    const f = pickFile.files[0];
+    pickFile.value = "";
+    if (!f) return;
+    note.textContent = t("profile.photoPreparing");
+    try { photo = await avatarPhoto(f); note.textContent = ""; picks.querySelectorAll(".pick").forEach((x) => { x.classList.remove("on"); x.setAttribute("aria-checked", "false"); }); photoTile.classList.add("on"); photoTile.setAttribute("aria-checked", "true"); drawPhotoTile(); drawHead(); }
+    catch (e) { note.textContent = errText(e); }
+  } });
+  const photoTile = h("button", { type: "button", class: `pick photo-pick${photo ? " on" : ""}`, role: "radio", "aria-checked": photo ? "true" : "false", "aria-label": t("profile.photo"), onclick: () => pickFile.click() });
+  const drawPhotoTile = () => photoTile.replaceChildren(photo ? h("img", { src: `data:image/png;base64,${photo}`, alt: "" }) : icon("camera"));
+  drawPhotoTile();
+  const picks = avatarPicker(photo ? undefined : chosen, (a) => { chosen = a; photo = null; photoTile.classList.remove("on"); photoTile.setAttribute("aria-checked", "false"); drawPhotoTile(); drawHead(); }, { none: true });
+  picks.prepend(photoTile);
   return h("section", { class: "card profile" },
-    h("div", { class: "profile-head" }, avatar(client.me.name, client.me.avatar, { big: true }),
+    h("div", { class: "profile-head" }, head,
       h("div", {}, h("p", { class: "row-title" }, client.me.name), h("p", { class: "hint" }, t("settings.profileHint")))),
     h("label", { for: "pname" }, t("settings.firstName")), name,
     h("p", { class: "label" }, t("common.avatar")),
-    avatarPicker(chosen, (a) => { chosen = a; }, { none: true }),
-    h("button", { class: "primary", onclick: async () => { await client.setProfile({ name: name.value.trim(), avatar: chosen }); saved.hidden = false; go({ name: "security" }); } }, t("settings.save")),
+    picks, pickFile, note,
+    h("button", { class: "primary", onclick: async () => { await client.setProfile({ name: name.value.trim(), avatar: chosen, photo }); saved.hidden = false; go({ name: "security" }); } }, t("settings.save")),
     saved,
     h("p", { class: "hint" }, t("settings.profileChangeHint")));
 }

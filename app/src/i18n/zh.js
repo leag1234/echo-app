@@ -90,6 +90,8 @@ export default {
   "mention.list": "可提及的成员",
   "mention.badge": "有人提到了你",
   "mention.notify": "{name} 提到了你 · {group}",
+  "profile.photo": "照片",
+  "profile.photoPreparing": "正在准备照片…",
   "chat.playVideo": "播放视频",
   "chat.otherDevice": "另一台设备", // "sent from" a device with no name
   "chat.sending": "发送中…",
@@ -321,7 +323,7 @@ export default {
   "settings.firstName": "名字",
   "settings.save": "保存",
   "settings.saved": "已保存。",
-  "settings.profileChangeHint": "联系人将在新的聊天中看到更改。",
+  "settings.profileChangeHint": "你的联系人会在你所有的对话中看到更改。",
   "settings.prefsTitle": "通知与隐私",
   "settings.language": "语言",
   "settings.notif": "通知",

@@ -89,6 +89,8 @@ export default {
   "mention.list": "Miembros para mencionar",
   "mention.badge": "Te han mencionado",
   "mention.notify": "{name} te mencionó · {group}",
+  "profile.photo": "Foto",
+  "profile.photoPreparing": "Preparando la foto…",
   "chat.playVideo": "Reproducir video",
   "chat.otherDevice": "otro dispositivo", // "sent from" a device with no name
   "chat.sending": "Enviando…",
@@ -322,7 +324,7 @@ export default {
   "settings.firstName": "Nombre",
   "settings.save": "Guardar",
   "settings.saved": "Guardado.",
-  "settings.profileChangeHint": "Tus contactos verán el cambio en los chats nuevos.",
+  "settings.profileChangeHint": "Tus contactos verán el cambio en todas tus conversaciones.",
   "settings.prefsTitle": "Notificaciones y privacidad",
   "settings.language": "Idioma",
   "settings.notif": "Notificaciones",

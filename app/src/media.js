@@ -151,3 +151,89 @@ export async function prepareFile(file) {
   }
   return { bytes: new Uint8Array(await file.arrayBuffer()), name: file.name, mime: file.type || "application/octet-stream" };
 }
+
+// --- profile photo ----------------------------------------------------------------------------------
+// A photo as one's avatar, small enough to travel inside a message (no file server): the centre square,
+// halved step by step down to 64 px, 16 colours (median cut, then a few k-means rounds), a palette PNG.
+// 64 px if it fits in AVATAR_MAX_BYTES, else 56, else 48 (always fits in tests). Returns base64.
+export const AVATAR_MAX_BYTES = 1536;
+function avatarSquare(bitmap, size) {
+  const s = Math.min(bitmap.width, bitmap.height);
+  let c = document.createElement("canvas"); c.width = c.height = s;
+  c.getContext("2d").drawImage(bitmap, (bitmap.width - s) / 2, (bitmap.height - s) / 2, s, s, 0, 0, s, s);
+  while (c.width / 2 >= size) { // each halving averages 2×2 pixels: clean, little noise to encode
+    const n = document.createElement("canvas"); n.width = n.height = Math.round(c.width / 2);
+    const x = n.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(c, 0, 0, n.width, n.height); c = n;
+  }
+  const n = document.createElement("canvas"); n.width = n.height = size;
+  const x = n.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(c, 0, 0, size, size);
+  return x.getImageData(0, 0, size, size).data;
+}
+function quantize16(rgba) {
+  const W = [0.30, 0.59, 0.11].map(Math.sqrt), n = rgba.length / 4, px = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) px[i * 3 + c] = rgba[i * 4 + c] * W[c];
+  let boxes = [[...Array(n).keys()]];
+  while (boxes.length < 16) {
+    let best = -1, bi = 0, bc = 0;
+    boxes.forEach((b, j) => {
+      if (b.length < 2) return;
+      for (let c = 0; c < 3; c++) {
+        let lo = 1e9, hi = -1e9;
+        for (const i of b) { const v = px[i * 3 + c]; if (v < lo) lo = v; if (v > hi) hi = v; }
+        const score = (hi - lo) * Math.sqrt(b.length);
+        if (score > best) { best = score; bi = j; bc = c; }
+      }
+    });
+    if (best <= 0) break;
+    const b = boxes[bi].sort((a, z) => px[a * 3 + bc] - px[z * 3 + bc]);
+    boxes.splice(bi, 1, b.slice(0, b.length >> 1), b.slice(b.length >> 1));
+  }
+  let pal = boxes.map((b) => [0, 1, 2].map((c) => b.reduce((s, i) => s + px[i * 3 + c], 0) / b.length));
+  const idx = new Uint8Array(n);
+  for (let round = 0; round < 6; round++) {
+    const sum = pal.map(() => [0, 0, 0, 0]);
+    for (let i = 0; i < n; i++) {
+      let bd = Infinity, bj = 0;
+      for (let j = 0; j < pal.length; j++) { const d = (px[i * 3] - pal[j][0]) ** 2 + (px[i * 3 + 1] - pal[j][1]) ** 2 + (px[i * 3 + 2] - pal[j][2]) ** 2; if (d < bd) { bd = d; bj = j; } }
+      idx[i] = bj; const s = sum[bj]; s[0] += px[i * 3]; s[1] += px[i * 3 + 1]; s[2] += px[i * 3 + 2]; s[3]++;
+    }
+    pal = pal.map((p, j) => (sum[j][3] ? [0, 1, 2].map((c) => sum[j][c] / sum[j][3]) : p));
+  }
+  const rgb = pal.map((p) => p.map((v, c) => Math.max(0, Math.min(255, Math.round(v / W[c])))));
+  // Ordered by brightness: neighbouring indices look alike, which deflate likes.
+  const order = rgb.map((p, j) => [p[0] * 0.3 + p[1] * 0.59 + p[2] * 0.11, j]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+  const remap = new Uint8Array(rgb.length); order.forEach((j, r) => { remap[j] = r; });
+  for (let i = 0; i < n; i++) idx[i] = remap[idx[i]];
+  return { palette: order.map((j) => rgb[j]), idx };
+}
+const CRC_TABLE = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = (u8) => { let c = 0xffffffff; for (const b of u8) c = CRC_TABLE[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+async function palettePng(size, { palette, idx }) {
+  const bits = palette.length <= 2 ? 1 : palette.length <= 4 ? 2 : palette.length <= 16 ? 4 : 8;
+  const rowBytes = Math.ceil(size * bits / 8), raw = new Uint8Array((rowBytes + 1) * size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) raw[y * (rowBytes + 1) + 1 + ((x * bits) >> 3)] |= idx[y * size + x] << (8 - bits - ((x * bits) & 7));
+  const zlib = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+  const chunk = (type, data) => {
+    const b = new Uint8Array(12 + data.length), dv = new DataView(b.buffer);
+    dv.setUint32(0, data.length); b.set(new TextEncoder().encode(type), 4); b.set(data, 8);
+    dv.setUint32(8 + data.length, crc32(b.subarray(4, 8 + data.length)));
+    return b;
+  };
+  const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, size); dv.setUint32(4, size); ihdr.set([bits, 3, 0, 0, 0], 8);
+  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("PLTE", new Uint8Array(palette.flat())), chunk("IDAT", zlib), chunk("IEND", new Uint8Array())];
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+  let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+export async function avatarPhoto(file) {
+  const bitmap = await createImageBitmap(file);
+  let png;
+  for (const size of [64, 56, 48, 40]) {
+    png = await palettePng(size, quantize16(avatarSquare(bitmap, size)));
+    if (png.length <= AVATAR_MAX_BYTES) break;
+  }
+  bitmap.close?.();
+  let s = ""; for (const b of png) s += String.fromCharCode(b);
+  return btoa(s);
+}
