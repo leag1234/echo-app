@@ -355,11 +355,11 @@ const INLINE_VIDEO = ["video/mp4", "video/webm", "video/quicktime"];
 function attachment(m) {
   const f = m.file;
   const note = h("span", { class: "att-note" },
-    m.status === "uploading" ? t("chat.uploading") : m.status === "failed" && m.error ? m.error : "");
+    m.status === "uploading" ? `${t("chat.uploading")}${m.progress ? ` ${Math.round(m.progress * 100)} %` : ""}` : m.status === "failed" && m.error ? m.error : "");
   const ready = f.x && m.status !== "uploading";
   if (INLINE_IMAGES.includes(f.mime)) {
-    const img = h("img", { class: "att-img", alt: f.name, src: blobUrls.get(f.x) || f.thumb || "", width: f.w, height: f.h });
-    const link = h("a", { class: "att-link", target: "_blank", rel: "noopener", href: blobUrls.get(f.x) || null, "aria-label": t("chat.openPhoto") }, img);
+    const img = h("img", { class: "att-img", alt: f.name, src: blobUrls.get(f.x) || f.preview || f.thumb || "", width: f.w, height: f.h });
+    const link = h("a", { class: `att-link${m.status === "uploading" ? " uploading" : ""}`, target: "_blank", rel: "noopener", href: blobUrls.get(f.x) || null, "aria-label": t("chat.openPhoto") }, img);
     if (ready && !blobUrls.has(f.x) && f.size <= 8 * 1048576) {
       note.textContent = t("chat.downloading");
       fileUrl(f).then((u) => { img.src = u; link.href = u; note.textContent = ""; }, (e) => { note.textContent = errText(e); });
@@ -387,7 +387,8 @@ function attachment(m) {
     } catch (err) { note.textContent = errText(err); e.target.disabled = false; }
   } }, isVideo ? t("chat.playVideo") : t("common.open"));
   return [h("span", { class: "att-file" }, h("span", { class: "att-name" }, f.name), h("span", { class: "hint" }, fmtSize(f.size))),
-    ready && blobUrls.has(f.x) && isVideo ? h("video", { class: "att-img", controls: true, src: blobUrls.get(f.x), playsinline: true }) : open, note];
+    ready && blobUrls.has(f.x) && isVideo ? h("video", { class: "att-img", controls: true, src: blobUrls.get(f.x), playsinline: true })
+      : f.x ? open : null, note]; // not uploaded yet (on its way, or failed): nothing to open
 }
 
 // Voice: play button, 32 bars computed from the decoded sound (cached per file), duration.
@@ -492,6 +493,11 @@ function bubble(m, o = {}) {
       e, who.length > 1 ? h("span", { class: "n" }, who.length) : null))) : null;
   const failed = m.from === "me" && m.status === "undelivered" && conv
     ? h("button", { type: "button", class: "failed-note link t-label", onclick: () => client.resend(conv.id, m.id) }, icon("rotate-ccw"), t("strict.undelivered", { name: convTitle(conv) }))
+    : m.from === "me" && m.status === "failed" && m.file && !m.file.x && conv // an upload that failed: send it again
+      ? h("button", { type: "button", class: "failed-note link t-label", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        if (!(await client.retryFile(conv.id, m.id))) { notices.push(t("chat.retryGone")); render(); }
+      } }, icon("rotate-ccw"), t("chat.notSentRetry"))
     : m.from === "me" && m.status === "failed" ? h("span", { class: "failed-note t-label" }, icon("triangle-alert"), t("chat.notSentRetry")) : null;
   return h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}`, "data-id": m.id },
     o.group && m.from === "peer" && o.first ? h("span", { class: `sender t${colorIdx(m.sender)}` }, m.sender, conv && Object.values(conv.memberByIndex || {}).some((x) => x.bot && m.uid?.startsWith(`${x.key}:`)) ? botTag() : null) : null,
@@ -734,12 +740,18 @@ function renderPanel() {
   ui.panelShown = true;
   let body;
   if (p.kind === "attach") {
-    const pick = (accept) => { const el = document.getElementById("filepick"); ui.panel = null; if (el) { el.accept = accept; el.click(); } render(); };
+    // camera: the camera app at once (<input capture>: phones' browsers, and MainActivity.takePhoto in the app).
+    const pick = (accept, camera = false) => {
+      const el = document.getElementById("filepick"); ui.panel = null;
+      if (el) { el.accept = accept; if (camera) el.setAttribute("capture", "environment"); else el.removeAttribute("capture"); el.click(); }
+      render();
+    };
     const tile = (ic, label, onclick) => h("button", { type: "button", class: "tile", onclick }, h("span", { class: "tile-icon" }, icon(ic)), h("span", { class: "t-label" }, label));
     body = [
       h("p", { class: "panel-title t-title-m" }, t("chat.attach")),
       client.tor ? h("p", { class: "hint" }, icon("shield", "inline"), t("tor.filesOff")) : null,
       h("div", { class: "tiles" },
+        client.tor || !(mobile || inApp) ? null : tile("camera", t("attach.camera"), () => pick("image/*", true)),
         client.tor ? null : tile("image", t("attach.media"), () => pick("image/*,video/*")),
         client.tor ? null : tile("file", t("attach.document"), () => pick("")),
         tile("chart-bar", t("attach.poll"), () => open("poll", { n: 2 })),
@@ -860,6 +872,8 @@ function messageList(items, opts = {}) {
   });
   const conv = opts.conv;
   if (conv) { for (const m of items) if (m.id) ui.seen.add(m.id); ui.shown.add(conv.id); }
+  if (conv && ui.preparingFile === conv.id) // the file just chosen, being made ready
+    out.push(h("li", { class: "msg me first last preparing", role: "status" }, h("div", { class: "bubble" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "att-note" }, t("chat.preparing")))));
   const list = h("ol", { class: "messages", role: "log", "aria-live": "polite", "aria-label": t("chat.messages") }, ...out);
   const stick = ui.atBottom;
   queueMicrotask(() => { if (stick) list.scrollTop = list.scrollHeight; });
@@ -928,13 +942,16 @@ function attachButton(input, onFile, conv = null) {
     const file = picker.files[0];
     picker.value = "";
     if (!file) return;
+    ui.preparingFile = conv?.id || true; render(); // something shows at once
     try {
       const prepared = await prepareFile(file);
+      if (prepared.mime?.startsWith("image/")) prepared.preview = URL.createObjectURL(new Blob([prepared.bytes], { type: prepared.mime }));
       if (prepared.bytes.length > MAX_FILE_BYTES) throw new Error(t("chat.fileTooBig", { size: fmtSize(prepared.bytes.length), max: fmtSize(MAX_FILE_BYTES) }));
       const caption = input.value.trim();
       input.value = "";
+      ui.preparingFile = null;
       await onFile(prepared, caption);
-    } catch (e) { notices.push(errText(e)); render(); }
+    } catch (e) { ui.preparingFile = null; notices.push(errText(e)); render(); }
   } });
   return h("span", { class: "attach-wrap" }, picker,
     h("button", { type: "button", class: "icon-btn attach", "aria-label": t("chat.attachLabel"), title: t("chat.attach"),

@@ -638,3 +638,13 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 
 /* The first message: the person sends it, from the app they choose (renderWrite). */
 .you-send { font-weight: 600; margin: 0.25rem 0 0; hyphens: manual; }
+
+/* A photo on its way: a spinner over it (the photo itself shows at once), and the line shown the moment a
+   file is chosen, while a big photo is made ready. */
+.spinner { display: inline-block; width: 1.25rem; height: 1.25rem; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.8s linear infinite; vertical-align: middle; opacity: 0.7; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.att-link.uploading { position: relative; display: inline-block; }
+.att-link.uploading .att-img { filter: brightness(0.8); }
+.att-link.uploading::after { content: ""; position: absolute; top: 50%; left: 50%; width: 2.5rem; height: 2.5rem; margin: -1.25rem 0 0 -1.25rem; border-radius: 50%; border: 3px solid #fff; border-right-color: transparent; animation: spin 0.8s linear infinite; }
+.msg.preparing .bubble { display: inline-flex; align-items: center; gap: var(--space-2); }
+@media (prefers-reduced-motion: reduce) { .spinner, .att-link.uploading::after { animation-duration: 2.4s; } }

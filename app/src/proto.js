@@ -2459,20 +2459,48 @@ export class Client {
   async sendFile(convId, prepared, caption = "") {
     const conv = this.convs.find((c) => c.id === convId);
     if (this.tor) { this.onNotice(this.t("tor.filesOff")); return; }
-    const { bytes, ...info } = prepared;
+    const { bytes, ...info } = prepared; // info.preview: a blob: URL of the photo, shown while it uploads
     const local = { id: newId(), from: "me", ts: Date.now(), text: caption, file: { ...info, size: bytes.length }, status: "uploading" };
-    await this.enqueue(async () => { conv.messages.push(local); await this.save(); });
-    let meta;
+    conv.messages.push(local); // on screen at once, even while other work waits in the queue
+    this.onChange();
+    await this.enqueue(() => this.save());
+    return this._upload(conv, local, bytes, info, caption);
+  }
+
+  // Uploads, then sends. Failed: the bytes are kept (pending-<id>) so "Not sent, tap to try again" works.
+  async _upload(conv, local, bytes, info, caption) {
+    let meta, last = 0;
+    const onProgress = (sent, total) => {
+      local.progress = total ? sent / total : 0;
+      if (Date.now() - last > 400) { last = Date.now(); this.onChange(); }
+    };
     try {
-      meta = await encryptAndUpload(bytes, info);
+      meta = await encryptAndUpload(bytes, info, { onProgress });
     } catch (e) {
-      await this.enqueue(async () => { local.status = "failed"; local.error = errMsg(e); await this.save(); });
+      const { preview, ...keep } = info;
+      await this.store.set(`pending-${local.id}`, { bytes, info: keep, caption });
+      await this.enqueue(async () => { local.status = "failed"; local.error = errMsg(e); delete local.progress; delete local.file.preview; await this.save(); });
       this.onNotice(errMsg(e));
       return;
     }
     await this.store.set(`file-${meta.x}`, bytes); // our own copy, shown without downloading
+    await this.store.del(`pending-${local.id}`);
+    delete local.progress;
     local.file = meta;
     await this.enqueue(() => this._sendPayload(conv, { t: "file", text: caption, file: meta }, {}, local));
+  }
+
+  // "Not sent, tap to try again" on a photo, video or file whose upload failed.
+  async retryFile(convId, msgId) {
+    const conv = this.convs.find((c) => c.id === convId);
+    const local = conv?.messages.find((x) => x.id === msgId && x.from === "me" && x.status === "failed" && x.file && !x.file.x);
+    if (!local) return false;
+    const kept = await this.store.get(`pending-${local.id}`);
+    if (!kept?.bytes) return false;
+    local.status = "uploading"; delete local.error;
+    this.onChange();
+    await this._upload(conv, local, kept.bytes, kept.info, kept.caption);
+    return true;
   }
 
   // Decrypted bytes of an attachment, from the local cache or the servers.

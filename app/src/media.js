@@ -22,30 +22,64 @@ function authHeader(x) {
   return "Nostr " + btoa(JSON.stringify(evt));
 }
 
-async function uploadTo(server, body, x) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 60000);
-  try {
-    const res = await fetch(`${server}/upload`, { method: "PUT", body, signal: ctl.signal, referrerPolicy: "no-referrer", credentials: "omit", headers: { Authorization: authHeader(x), "Content-Type": "application/octet-stream" } });
-    if (!res.ok) throw new Error(`${server}: ${res.status} ${res.headers.get("X-Reason") || ""}`);
-    const desc = await res.json();
-    if (desc.sha256 && desc.sha256 !== x) throw new Error(`${server}: wrong hash`);
+// No fixed time limit (a video on a slow line takes minutes): it gives up only when nothing has moved for
+// STALL_MS. onProgress(sent, total) while the bytes go (browsers: XMLHttpRequest; elsewhere: fetch).
+const STALL_MS = 45000;
+const host = (server) => server.replace(/^https?:\/\//, "");
+function uploadTo(server, body, x, onProgress) {
+  const done = (status, text, reason) => {
+    if (status < 200 || status >= 300) throw new Error(`${host(server)}: ${status} ${reason || ""}`.trim());
+    const desc = JSON.parse(text || "{}");
+    if (desc.sha256 && desc.sha256 !== x) throw new Error(`${host(server)}: wrong hash`);
     return desc.url || `${server}/${x}`;
-  } finally { clearTimeout(timer); }
+  };
+  if (typeof XMLHttpRequest === "undefined") {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), STALL_MS + body.length / 20); // ≥ 20 kB/s
+    return fetch(`${server}/upload`, { method: "PUT", body, signal: ctl.signal, referrerPolicy: "no-referrer", credentials: "omit", headers: { Authorization: authHeader(x), "Content-Type": "application/octet-stream" } })
+      .then(async (res) => done(res.status, await res.text(), res.headers.get("X-Reason")))
+      .catch((e) => { throw e.name === "AbortError" ? new Error(`${host(server)}: too slow`) : e; })
+      .finally(() => clearTimeout(timer));
+  }
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let stall;
+    const watch = () => { clearTimeout(stall); stall = setTimeout(() => { xhr.abort(); reject(new Error(`${host(server)}: stalled`)); }, STALL_MS); };
+    xhr.open("PUT", `${server}/upload`);
+    xhr.setRequestHeader("Authorization", authHeader(x));
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => { watch(); onProgress?.(e.loaded, e.total || body.length); };
+    xhr.onload = () => { clearTimeout(stall); try { resolve(done(xhr.status, xhr.responseText, xhr.getResponseHeader("X-Reason"))); } catch (e) { reject(e); } };
+    xhr.onerror = () => { clearTimeout(stall); reject(new Error(`${host(server)}: network error`)); };
+    watch();
+    xhr.send(body);
+  });
 }
 
 // Returns the metadata to put in the MLS message. Throws if no server took the file.
-export async function encryptAndUpload(bytes, { name, mime, w, h, thumb, dur, voice } = {}) {
+const BIG = 1024 * 1024;
+export async function encryptAndUpload(bytes, { name, mime, w, h, thumb, dur, voice } = {}, { onProgress } = {}) {
   if (bytes.length > MAX_FILE_BYTES) throw keyedError(`File too large (max ${MAX_FILE_BYTES / 1048576} MB).`, "error.fileTooBig", { mb: MAX_FILE_BYTES / 1048576 });
   const key = crypto.getRandomValues(new Uint8Array(32));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const k = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt"]);
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, bytes));
   const x = await sha256hex(ct);
-  // Copies on every server for redundancy, but do not wait for a slow one: as soon as one server has
-  // the file, give the others 3 more seconds. Blobs are content-addressed, so a late copy still serves.
+  const meta = (urls) => ({ x, k: b64(key), iv: b64(iv), urls, size: bytes.length, name: name || "file", mime: mime || "application/octet-stream", w, h, thumb, dur, voice: voice || undefined });
+  // A big file (a video) goes to one server at a time, the next only if it failed: sending it to every
+  // server at once would multiply what goes over a phone's line.
+  if (ct.length > BIG) {
+    const errors = [];
+    for (const s of BLOSSOM_SERVERS) {
+      try { return meta([await uploadTo(s, ct, x, onProgress)]); } catch (e) { errors.push(e.message); onProgress?.(0, ct.length); }
+    }
+    const details = errors.join("; ");
+    throw keyedError(`No file server accepted the upload (${details}).`, "error.uploadFailed", { details });
+  }
+  // A small one: copies on every server for redundancy, but do not wait for a slow one: as soon as one
+  // server has the file, give the others 3 more seconds. Blobs are content-addressed, so a late copy still serves.
   const results = BLOSSOM_SERVERS.map(() => ({ status: "pending" }));
-  const uploads = BLOSSOM_SERVERS.map((s, i) => uploadTo(s, ct, x).then(
+  const uploads = BLOSSOM_SERVERS.map((s, i) => uploadTo(s, ct, x, i === 0 ? onProgress : null).then(
     (value) => { results[i] = { status: "fulfilled", value }; },
     (reason) => { results[i] = { status: "rejected", reason }; }));
   const all = Promise.all(uploads);
@@ -56,7 +90,7 @@ export async function encryptAndUpload(bytes, { name, mime, w, h, thumb, dur, vo
     const details = results.map((r) => r.reason?.message || "timeout").join("; ");
     throw keyedError(`No file server accepted the upload (${details}).`, "error.uploadFailed", { details });
   }
-  return { x, k: b64(key), iv: b64(iv), urls, size: bytes.length, name: name || "file", mime: mime || "application/octet-stream", w, h, thumb, dur, voice: voice || undefined };
+  return meta(urls);
 }
 
 // Never read more than announced: a server cannot make us download an unbounded body.
