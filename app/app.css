@@ -612,6 +612,9 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 :root[data-wall] .wall > .bar { background: var(--bar); margin: calc(-1 * var(--space-3)) calc(-1 * var(--gutter)) 0; padding: var(--space-3) var(--gutter) var(--space-2); }
 :root[data-wall] .wall .system:not(.bot-note) { background: color-mix(in srgb, var(--bg) 86%, transparent); border-radius: var(--radius-s); }
 :root[data-wall] .wall .composer, :root[data-wall] .wall .cmd-chips { position: relative; }
+/* The message bar's ground goes edge to edge, like the header (not only between the page's margins). */
+:root[data-wall] .wall .composer-wrap { margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); }
+:root[data-wall] .wall .pane-main .composer-wrap { margin-inline: calc(-1 * var(--space-6)); padding-inline: var(--space-6); }
 
 /* --- Appearance screen ------------------------------------------------------------------------ */
 .look-preview { border-radius: var(--radius-l); overflow: hidden; height: 13.5rem; padding: var(--space-3) var(--space-3); margin: 0; }
