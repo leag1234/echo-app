@@ -78,8 +78,21 @@ class Relay {
   retry() {
     this.state = "idle";
     this.pool.status();
-    setTimeout(() => this.connect(), this.backoff);
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => this.connect(), this.backoff);
     this.backoff = Math.min(this.backoff * 2, 30000);
+  }
+
+  // Back to the front, or the network is back: a relay waiting to retry (up to 30 s after failures in the
+  // background, where every try fails) connects now; a socket the system closed meanwhile is replaced.
+  wake() {
+    if (this.state === "closed") return;
+    if (this.state === "open" && this.ws?.readyState === 1) return;
+    if (this.state === "open") { try { this.ws.onclose = null; this.ws.close(); } catch {} this.ws = null; this.state = "idle"; }
+    if (this.state !== "idle") return; // connecting already
+    clearTimeout(this.retryTimer);
+    this.backoff = 1000;
+    this.connect();
   }
 
   send(msg) {
@@ -142,6 +155,8 @@ export class Pool {
 
   start() { this.relays.forEach((r) => r.connect()); }
 
+  wake() { this.relays.forEach((r) => r.wake()); }
+
   status() {
     this.onStatus?.(this.relays.map((r) => ({ url: r.url, state: r.state, error: r.lastError })));
   }
@@ -165,7 +180,7 @@ export class Pool {
 
   // Stops for good: no reconnection.
   close() {
-    for (const r of this.relays) { r.state = "closed"; try { r.ws?.close(); } catch {} }
+    for (const r of this.relays) { r.state = "closed"; clearTimeout(r.retryTimer); try { r.ws?.close(); } catch {} }
     this.subs.clear();
   }
 

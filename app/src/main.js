@@ -61,6 +61,7 @@ const pickerBroken = () => { try { return localStorage.getItem("echo-no-picker")
 const canPickApi = "contacts" in navigator && typeof navigator.contacts?.select === "function";
 let canPick = canPickApi && !pickerBroken();
 const startedAt = Date.now();
+let wokeAt = 0; // last time Echo came back to the front (or the network came back)
 
 // --- icons (Lucide subset in icons/sprite.svg, see tools/icons.py) and the seal -------------------------
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -169,6 +170,7 @@ const ui = { seen: new Set(), shown: new Set(), celebrated: new Set(), status: n
 
 // Android app: the system back button goes back inside Echo (menu, then chats), then leaves the app.
 window.echoBack = () => {
+  if (closeViewer()) return true;
   if (ui.sheet) { ui.sheet = null; render(); return true; }
   if (view.name === "home") return false;
   if (view.name === "write" && view.from) { go(view.from); return true; } // back to "To whom?"
@@ -382,7 +384,8 @@ function attachment(m) {
   const ready = f.x && m.status !== "uploading";
   if (INLINE_IMAGES.includes(f.mime)) {
     const img = h("img", { class: "att-img", alt: f.name, src: blobUrls.get(f.x) || f.preview || f.thumb || "", width: f.w, height: f.h });
-    const link = h("a", { class: `att-link${m.status === "uploading" ? " uploading" : ""}`, target: "_blank", rel: "noopener", href: blobUrls.get(f.x) || null, "aria-label": t("chat.openPhoto") }, img);
+    const link = h("a", { class: `att-link${m.status === "uploading" ? " uploading" : ""}`, target: "_blank", rel: "noopener", href: blobUrls.get(f.x) || null, "aria-label": t("chat.openPhoto"),
+      onclick: (e) => { e.preventDefault(); if (link.href && !link.classList.contains("uploading")) openViewer(f, link.href, "image"); } }, img);
     if (ready && !blobUrls.has(f.x) && f.size <= 8 * 1048576) {
       note.textContent = t("chat.downloading");
       fileUrl(f).then((u) => { img.src = u; link.href = u; note.textContent = ""; }, (e) => { note.textContent = errText(e); });
@@ -399,19 +402,65 @@ function attachment(m) {
     return [voicePlayer(f, audio), note];
   }
   const isVideo = INLINE_VIDEO.includes(f.mime);
+  // "Open" opens it, in one tap: in the Android app, with the app the person picks (a PDF reader…); on a
+  // computer, a document the browser shows (PDF, text) in a new tab; elsewhere, it is saved.
   const open = h("button", { type: "button", class: "button", disabled: !ready, onclick: async (e) => {
-    e.target.disabled = true;
+    const b = e.currentTarget;
+    const viewable = /^(application\/pdf|text\/plain)$/.test(f.mime || "");
+    const win = !isVideo && !inApp && !mobile && viewable ? window.open("", "_blank") : null; // at the tap: later, it would be blocked
+    b.disabled = true;
     note.textContent = t("chat.downloadingDecrypting");
     try {
       const u = await fileUrl(f);
       note.textContent = "";
-      if (isVideo) e.target.replaceWith(h("video", { class: "att-img", controls: true, src: u, playsinline: true }));
-      else e.target.replaceWith(h("a", { class: "button", href: u, download: f.name }, t("chat.saveFile")));
-    } catch (err) { note.textContent = errText(err); e.target.disabled = false; }
+      if (isVideo) { b.disabled = false; openViewer(f, u, "video"); return; }
+      if (inApp && window.EchoAndroid?.fileStart) { await openInApp(f, u); b.disabled = false; return; }
+      if (win) win.location.href = u;
+      else { const a = h("a", { href: u, download: f.name }); document.body.append(a); a.click(); a.remove(); }
+      b.replaceWith(h("span", { class: "actions" },
+        viewable ? h("a", { class: "button", href: u, target: "_blank", rel: "noopener" }, t("common.open")) : null,
+        h("a", { class: "button", href: u, download: f.name }, t("chat.saveFile"))));
+    } catch (err) { win?.close(); note.textContent = errText(err); b.disabled = false; }
   } }, isVideo ? t("chat.playVideo") : t("common.open"));
   return [h("span", { class: "att-file" }, h("span", { class: "att-name" }, f.name), h("span", { class: "hint" }, fmtSize(f.size))),
-    ready && blobUrls.has(f.x) && isVideo ? h("video", { class: "att-img", controls: true, src: blobUrls.get(f.x), playsinline: true })
-      : f.x ? open : null, note]; // not uploaded yet (on its way, or failed): nothing to open
+    f.x ? open : null, note]; // not uploaded yet (on its way, or failed): nothing to open
+}
+
+// A photo or a video, large, over the conversation: "Download" (in the app: "Open with…", the phone's apps),
+// closed by a tap beside it, the close button, Escape or Android's back. Kept out of render(): a message
+// arriving meanwhile does not restart the video.
+let viewerEl = null;
+function closeViewer() { if (!viewerEl) return false; viewerEl.querySelector("video")?.pause(); viewerEl.remove(); viewerEl = null; return true; }
+function openViewer(f, url, kind) {
+  closeViewer();
+  const media = kind === "video"
+    ? h("video", { class: "viewer-media", src: url, controls: true, autoplay: true, playsinline: true })
+    : h("img", { class: "viewer-media", src: url, alt: f.name || "" });
+  const save = inApp && window.EchoAndroid?.fileStart
+    ? h("button", { type: "button", class: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await openInApp(f, url); } finally { e.currentTarget.disabled = false; } } }, t("viewer.openWith"))
+    : h("a", { class: "button", href: url, download: f.name || (kind === "video" ? "video" : "photo") }, t("viewer.download"));
+  viewerEl = h("div", { class: "viewer", role: "dialog", "aria-modal": "true", "aria-label": f.name || "",
+    onclick: (e) => { if (e.target === viewerEl || e.target.classList.contains("viewer-stage")) closeViewer(); } },
+    h("div", { class: "viewer-bar" }, h("span", { class: "viewer-name" }, f.name || ""), save,
+      h("button", { type: "button", class: "icon-btn viewer-close", "aria-label": t("common.close"), onclick: closeViewer }, icon("x"))),
+    h("div", { class: "viewer-stage" }, media));
+  document.body.append(viewerEl);
+  viewerEl.querySelector(".viewer-close").focus();
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && viewerEl) { e.stopImmediatePropagation(); closeViewer(); } }, true);
+
+// The Android app: a received file goes, decrypted, to Echo's cache in pieces through the bridge, then
+// opens with the app the person picks (MainActivity.fileOpen).
+async function openInApp(f, url) {
+  const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const A = window.EchoAndroid;
+  if (!A.fileStart(f.name || "file")) throw new Error(t("chat.openFailed"));
+  const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+  for (let i = 0; i < bytes.length; i += 512 * 1024) {
+    if (!A.fileChunk(b64(bytes.subarray(i, i + 512 * 1024)))) throw new Error(t("chat.openFailed"));
+    await new Promise((r) => setTimeout(r, 0)); // let the screen breathe on a big file
+  }
+  A.fileOpen(f.mime || "");
 }
 
 // Voice: play button, 32 bars computed from the decoded sound (cached per file), duration.
@@ -500,8 +549,10 @@ function bubble(m, o = {}) {
     onclick: (e) => { e.stopPropagation(); e.currentTarget.classList.add("on"); buzz(8); client.press(conv.id, m.id, data); },
   }, label))) : null;
   const content = m.poll && conv ? [pollView(conv, m)] : m.loc ? [locView(conv, m)]
-    : m.file ? [attachment(m), m.text ? h("span", { class: "caption" }, m.text) : null] : [h("span", { class: "text" }, m.text)];
-  const box = h("div", { class: `bubble${m.file ? " media" : ""}` }, quote, ...content, btns, meta);
+    : m.file ? [attachment(m), m.text ? h("span", { class: "caption" }, m.text) : null] : [h("span", { class: "text" }, o.group && conv ? withMentions(conv, m.text) : m.text)];
+  // In a group, the sender's name heads their first bubble (inside it, as in other messaging apps).
+  const who = o.group && m.from === "peer" && o.first ? senderName(conv, m) : null;
+  const box = h("div", { class: `bubble${m.file ? " media" : ""}${m.mentionsMe ? " mentions-me" : ""}` }, who, quote, ...content, btns, meta);
   const reactable = conv && client.refOf(conv, m);
   if (reactable) {
     let timer = null;
@@ -510,6 +561,26 @@ function bubble(m, o = {}) {
     box.addEventListener("contextmenu", (e) => { e.preventDefault(); openSheet(conv, m); });
     box.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") timer = setTimeout(() => openSheet(conv, m), 450); });
     for (const ev of ["pointerup", "pointercancel", "pointerleave"]) box.addEventListener(ev, cancel);
+    // Swiping a message to the right answers it (as in other messaging apps); a vertical move scrolls.
+    let sx = null, sy = 0, dx = 0, swiping = false;
+    box.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") { sx = e.clientX; sy = e.clientY; dx = 0; swiping = false; } });
+    box.addEventListener("pointermove", (e) => {
+      if (sx == null) return;
+      const mx = e.clientX - sx, my = e.clientY - sy;
+      if (!swiping && Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) { sx = null; return; }
+      if (!swiping && mx > 12 && mx > Math.abs(my)) { swiping = true; cancel(); li.classList.add("swiping"); }
+      if (swiping) { dx = Math.max(0, Math.min(mx, 80)); li.style.transform = `translateX(${dx}px)`; li.classList.toggle("swipe-ready", dx > 56); }
+    });
+    const endSwipe = () => {
+      if (swiping) {
+        li.style.transform = "";
+        li.classList.remove("swiping", "swipe-ready");
+        if (dx > 56) replyTo(conv, m);
+      }
+      sx = null; swiping = false;
+    };
+    box.addEventListener("pointerup", endSwipe);
+    box.addEventListener("pointercancel", endSwipe);
   }
   const reactions = m.reactions && conv ? h("div", { class: "reactions" }, Object.entries(m.reactions).map(([e, who]) =>
     h("button", { type: "button", class: `reaction${who.includes(conv.myPerson) ? " mine" : ""}`, "aria-label": `${e} ${who.length}`, onclick: () => client.react(conv.id, m.id, e) },
@@ -522,9 +593,30 @@ function bubble(m, o = {}) {
         if (!(await client.retryFile(conv.id, m.id))) { notices.push(t("chat.retryGone")); render(); }
       } }, icon("rotate-ccw"), t("chat.notSentRetry"))
     : m.from === "me" && m.status === "failed" ? h("span", { class: "failed-note t-label" }, icon("triangle-alert"), t("chat.notSentRetry")) : null;
-  return h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}`, "data-id": m.id },
-    o.group && m.from === "peer" && o.first ? senderName(conv, m) : null,
-    box, reactions, failed);
+  // A computer: "Reply" next to the message under the mouse.
+  const replyBtn = reactable ? h("button", { type: "button", class: "icon-btn reply-hover", "aria-label": t("chat.reply"), title: t("chat.reply"), onclick: () => replyTo(conv, m) }, icon("reply")) : null;
+  const li = h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}`, "data-id": m.id },
+    reactable ? h("span", { class: "swipe-hint", "aria-hidden": "true" }, icon("reply")) : null, box, reactions, failed, replyBtn);
+  return li;
+}
+function replyTo(conv, m) {
+  ui.reply.set(conv.id, m.id);
+  buzz(10);
+  render();
+  setTimeout(() => document.getElementById("msg")?.focus(), 50);
+}
+
+// "@Name" of a group member, set off in the text.
+function withMentions(conv, text) {
+  const names = (conv.people || []).map((p) => p.name).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!names.length || !text?.includes("@")) return text;
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`@(?:${names.map(esc).join("|")})(?![\\p{L}\\p{N}])`, "gu");
+  const out = [];
+  let last = 0;
+  for (const mt of text.matchAll(re)) { out.push(text.slice(last, mt.index), h("span", { class: "mention" }, mt[0])); last = mt.index + mt[0].length; }
+  out.push(text.slice(last));
+  return out;
 }
 
 // The sender's name above their messages in a group: a tap opens their page.
@@ -930,8 +1022,36 @@ function composer(onText, placeholder = t("chat.placeholder"), onFile = null, co
     if (sendBtn.type === "button") { e.preventDefault(); startRecording(conv); }
   } }, icon("send-horizontal"));
   const input = h("textarea", { id: "msg", rows: 1, placeholder, "aria-label": placeholder, oninput: () => grow(), onkeydown: (e) => {
+    if (!pop.hidden && (e.key === "Enter" || e.key === "Tab") && !e.isComposing) { e.preventDefault(); pop.querySelector("button")?.click(); return; }
+    if (!pop.hidden && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); pop.hidden = true; return; }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
   } });
+  // In a group, "@" lists the members, narrowed as letters follow; a tap puts "@Name " in the text. The
+  // people named this way are told (each one's Echo marks the message and says so in its notification).
+  const others = conv?.kind === "group" ? (conv.people || []).filter((p) => !p.me) : [];
+  const pop = h("ul", { class: "mention-list", hidden: true, role: "listbox", "aria-label": t("mention.list") });
+  const fold = (x) => String(x || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const suggest = () => {
+    if (!others.length) return;
+    const caret = input.selectionStart ?? input.value.length;
+    const mt = input.value.slice(0, caret).match(/(?:^|\s)@([\p{L}\p{N}_.-]{0,30})$/u);
+    const q = mt ? fold(mt[1]) : null;
+    const list = q == null ? [] : others.filter((p) => fold(p.name).startsWith(q) || fold(p.name).split(/\s+/).some((w) => w.startsWith(q))).slice(0, 8);
+    pop.hidden = !list.length;
+    pop.replaceChildren(...list.map((p) => h("li", {}, h("button", { type: "button", class: "mention-pick", role: "option",
+      onpointerdown: (e) => e.preventDefault(), // keeps the keyboard up
+      onclick: () => {
+        const start = caret - mt[1].length - 1, ins = `@${p.name} `;
+        input.value = input.value.slice(0, start) + ins + input.value.slice(caret);
+        input.focus();
+        input.setSelectionRange(start + ins.length, start + ins.length);
+        pop.hidden = true;
+        grow(); sendBtn_update();
+      } }, avatar(p.name, p.avatar, { small: true }), h("span", {}, p.name)))));
+  };
+  input.addEventListener("input", suggest);
+  input.addEventListener("click", suggest);
+  const mentionsIn = (text) => others.filter((p) => new RegExp(`@${p.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(text)).map((p) => p.person);
   const grow = () => {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
@@ -959,7 +1079,9 @@ function composer(onText, placeholder = t("chat.placeholder"), onFile = null, co
     if (conv) ui.reply.delete(conv.id);
     ui.atBottom = true;
     ui.emoji = false;
-    await onText(text, re || undefined);
+    pop.hidden = true;
+    const mn = mentionsIn(text);
+    await onText(text, re || undefined, mn.length ? mn : undefined);
     document.getElementById("msg")?.focus();
   } },
     h("div", { class: "field" },
@@ -978,7 +1100,7 @@ function composer(onText, placeholder = t("chat.placeholder"), onFile = null, co
   input.addEventListener("input", sendBtn_update);
   queueMicrotask(() => { grow(); sendBtn_update(); });
   if (conv && ui.rec?.convId === conv.id) return h("div", { class: "composer-wrap" }, recordingBar(conv));
-  return h("div", { class: `composer-wrap${conv?.strict?.active ? " strict" : ""}` }, replyBar, panel, form);
+  return h("div", { class: `composer-wrap${conv?.strict?.active ? " strict" : ""}` }, replyBar, panel, pop, form);
 }
 
 // The text being typed, if any, becomes the caption of the photo or file.
@@ -1204,7 +1326,9 @@ function renderHome({ archived = false } = {}) {
       avatar(convTitle(c), peer?.avatar, { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
       h("span", { class: "row-main" },
         h("span", { class: "row-top" }, h("span", { class: "row-title" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null), h("span", { class: "row-time" }, fmtWhen(last?.ts || c.created))),
-        h("span", { class: "row-bottom" }, h("span", { class: "row-sub" }, ...preview(c)), c.unread ? h("span", { class: "count" }, c.unread) : null))));
+        h("span", { class: "row-bottom" }, h("span", { class: "row-sub" }, ...preview(c)),
+          c.mentions ? h("span", { class: "count mention-count", title: t("mention.badge") }, "@") : null,
+          c.unread ? h("span", { class: "count" }, c.unread) : null))));
   }
   return [
     h("header", { class: "bar home-bar" },
@@ -1661,7 +1785,7 @@ function renderChat() {
       ? h("p", { class: "hint removed" }, t("bot.blocked"), " ", h("button", { class: "link", onclick: async () => { await client.setBlocked(c.id, false); render(); } }, t("bot.unblock")))
       : c.removed
       ? h("p", { class: "hint removed" }, t("chat.removed"))
-      : composer((text, re) => client.send(c.id, text, { re }), c.strict?.active ? t("strict.placeholder", { n: Math.round(c.strict.ttl / 60) }) : t("chat.placeholder"), (prepared, caption) => client.sendFile(c.id, prepared, caption), c),
+      : composer((text, re, mn) => client.send(c.id, text, { re, mn }), c.strict?.active ? t("strict.placeholder", { n: Math.round(c.strict.ttl / 60) }) : t("chat.placeholder"), (prepared, caption) => client.sendFile(c.id, prepared, caption), c),
   ];
 }
 
@@ -1901,7 +2025,7 @@ function renderLinkNew() {
             : h("div", {},
                 h("p", { class: "warn" }, t("link.codeQuestion")),
                 h("div", { class: "actions" },
-                  h("button", { class: "primary", onclick: async (e) => { e.target.disabled = true; await client.confirmLink(link.id); render(); } }, t("link.yesSame")),
+                  h("button", { class: "primary", onclick: async (e) => { e.target.disabled = true; await client.confirmLink(link.id); syncBook(); render(); } }, t("link.yesSame")),
                   h("button", { onclick: async () => {
                     await client.unlink(link.id);
                     notices.push(t("link.cancelled"));
@@ -1935,7 +2059,8 @@ function renderLinkConfirm() {
       h("section", { class: "card" },
         h("p", {}, t("link.codeIntro")),
         h("p", { class: "code" }, done.code),
-        h("p", {}, t("link.sent", { n: shared, name: client.me.name, device: done.label })),
+        done.sharing ? h("p", { class: "hint pulse", role: "status" }, t("link.sending"))
+          : h("p", {}, t("link.sent", { n: shared, name: client.me.name, device: done.label })),
         h("p", { class: "hint" }, t("link.sentHint")),
         h("button", { class: "primary", onclick: () => go({ name: "home" }) }, t("common.done"))),
     ];
@@ -1979,6 +2104,7 @@ function renderLinkConfirm() {
             const link = await client.acceptLink(offer, input.value.trim() || defaultDeviceLabel());
             forgetUrlLink();
             go({ name: "linkconfirm", offer, linkId: link.id });
+            syncBook();
           } catch (x) { e.target.disabled = false; notices.push(errText(x)); render(); }
         } }, t("link.linkThis")),
         h("button", { onclick: () => { forgetUrlLink(); go({ name: "home" }); } }, t("common.cancel")))),
@@ -1987,8 +2113,9 @@ function renderLinkConfirm() {
 
 
 // --- address book: the person's contacts, on this device only ------------------------------------
-// Read once with their agreement ("Use my contacts") and kept in Echo's storage on this device, never
-// sent anywhere. The Android app re-reads them at start when already allowed (no question then).
+// Read once with their agreement ("Use my contacts") and kept in Echo's storage on this device; sent
+// only to the person's own linked devices, end to end encrypted (syncBook). The Android app re-reads
+// them at start when already allowed (no question then).
 let book = []; // [{ name, tels, emails }], sorted by name
 const contactsWay = () => (inApp ? "app" : canPickApi && !pickerBroken() ? "picker" : mobile ? "none" : null);
 const usingContacts = () => client.prefs.contacts === "on";
@@ -2024,12 +2151,40 @@ async function useContacts() {
   book = cleanBook(list);
   await client.store.set("addressBook", book);
   await client.setPrefs({ contacts: "on", contactsAsked: true });
+  syncBook();
   return true;
 }
+// The Echo app sends the phone's contacts to the devices linked to it (a computer's browser cannot read
+// contacts), end to end encrypted through the link, and again whenever they change. A browser takes
+// them; the app keeps reading its own phone's. Unlinked: they go.
+function syncBook() { if (inApp && usingContacts() && book.length) client.sendBook(book); }
+async function onBookFromLink(list, link) {
+  if (inApp) return;
+  if (list === null) {
+    if (client.prefs.bookFrom !== link.id) return;
+    book = [];
+    await client.store.set("addressBook", []);
+    await client.setPrefs({ contacts: "off", bookFrom: null, bookFromLabel: null });
+    return;
+  }
+  book = cleanBook(list);
+  await client.store.set("addressBook", book);
+  await client.setPrefs({ contacts: "on", contactsAsked: true, bookFrom: link.id, bookFromLabel: link.label });
+}
+
 // The phone's contacts, read again whenever Echo comes back to the front (a contact added or changed in
 // the Contacts app shows here), at most every 10 seconds.
 let bookReadAt = 0;
+// Back to the front, or the network is back: the relays reconnect at once.
+function wake() {
+  wokeAt = Date.now();
+  client?.wake();
+  setTimeout(() => document.getElementById("netbar")?.replaceWith(renderFooter()), 6500); // the banner, if still offline
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
+window.addEventListener("online", wake);
 window.echoResumed = () => {
+  wake();
   backInEcho(true); // the Android app comes back to the front: it was in the background meanwhile
   if (client?.me && Date.now() - bookReadAt > 10000) loadBook();
 };
@@ -2041,6 +2196,7 @@ async function loadBook() {
       if (!list) return;
       book = cleanBook(list);
       await client.store.set("addressBook", book);
+      syncBook(); // to the linked devices, if they changed
       if (["contacts", "home", "person", "write"].includes(view.name) && !document.activeElement?.matches?.("textarea, input")) render();
     });
   }
@@ -2125,7 +2281,8 @@ function renderContacts() {
       h("p", { class: "row-title" }, t("contacts.useCardTitle")), h("p", { class: "hint" }, t("contacts.useCardText")),
       h("button", { class: "primary", onclick: async (e) => { e.target.disabled = true; await useContacts(); render(); } }, t("contacts.use"))) : null,
     !usingContacts() && !androidBrowser && way === "none" ? h("p", { class: "hint" }, t("contacts.unavailable")) : null,
-    usingContacts() && book.length && !pick ? h("p", { class: "promise small" }, icon("lock", "inline"), h("span", {}, t("contacts.kept", { n: book.length }))) : null,
+    usingContacts() && book.length && !pick ? h("p", { class: "promise small" }, icon("lock", "inline"), h("span", {},
+      client.prefs.bookFrom ? t("contacts.synced", { n: book.length, device: client.prefs.bookFromLabel || "?" }) : t("contacts.kept", { n: book.length }))) : null,
     search,
     pick ? h("ul", { class: "list tools" },
       toolRow("user-plus", t("contacts.new"), () => go({ name: "write", from: here })),
@@ -2443,7 +2600,8 @@ function renderHandoff() {
 
 function renderFooter() {
   const open = relayStatus.filter((r) => r.state === "open").length;
-  const offline = relayStatus.length > 0 && open === 0 && Date.now() - startedAt > 6000;
+  // Not during the first seconds, nor right after coming back to the front (the relays reconnect).
+  const offline = relayStatus.length > 0 && open === 0 && Date.now() - Math.max(startedAt, wokeAt) > 6000;
   return h("div", { class: `netbar${offline ? " off" : ""}`, id: "netbar", role: "status" },
     offline ? (client?.tor ? [icon("shield", "inline"), t("tor.notConnected")] : [icon("wifi-off", "inline"), t("common.offline")]) : null);
 }
@@ -2902,7 +3060,7 @@ async function disablePush() {
 }
 async function notify(conv, m) {
   if (!canNotify || !client.prefs.notify || Notification.permission !== "granted" || document.visibilityState === "visible") return;
-  const title = conv.kind === "group" ? `${m.sender} · ${conv.name}` : convTitle(conv);
+  const title = conv.kind === "group" ? (m.mentionsMe ? t("mention.notify", { name: m.sender, group: conv.name }) : `${m.sender} · ${conv.name}`) : convTitle(conv);
   const body = client.prefs.preview ? (m.file ? snippet(m) : m.text) : t("notify.newMessage");
   const opts = { body, tag: conv.id, renotify: true, icon: "img/icon-192.png", badge: "img/badge-96.png", data: { conv: conv.id } };
   try {
@@ -3028,6 +3186,7 @@ async function start() {
     onMessage: (conv, m) => { if (conv.archived) client.setArchived(conv.id, false); notify(conv, m); },
   });
   client.t = t; // notices and chat lines from the protocol client, in the interface language
+  client.onBook = onBookFromLink;
   client.onErase = onErase;
   calls = new Calls(client, { onChange: () => { renderCall(); render(); }, onLine: (id, key, params) => client.addCallLine(id, key, params), t });
   // Countdowns of ephemeral messages on the open conversation: refreshed every 5 s.

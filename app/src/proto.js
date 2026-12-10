@@ -304,6 +304,8 @@ export { cleanAvatar };
 export const EPHEMERAL_TTLS = [60, 300, 600];
 const EPH_MAX_MS = 24 * 3600000; // never displayed: gone after a day anyway
 const CONTENT_TYPES = [undefined, "file", "card", "poll", "loc"];
+// People named with "@" in a group message: their person keys (16 hex), so each one's Echo can tell them.
+const cleanMentions = (a) => { const x = Array.isArray(a) ? [...new Set(a.filter((k) => typeof k === "string" && /^[0-9a-f]{16}$/.test(k)))].slice(0, 50) : []; return x.length ? x : undefined; };
 function cleanPayload(m, now) {
   const r = cleanPayloadOf(m, now);
   if (r && CONTENT_TYPES.includes(r.t) && EPHEMERAL_TTLS.includes(m.x)) r.x = m.x;
@@ -383,7 +385,7 @@ function cleanPayloadOf(m, now) {
   }
   if (m.t) return null; // a kind this version does not know
   const text = str(m.text, 10000);
-  return text == null ? null : { id: m.id, ts, text, re: cleanRef(m.re) || undefined };
+  return text == null ? null : { id: m.id, ts, text, re: cleanRef(m.re) || undefined, mn: cleanMentions(m.mn) };
 }
 
 // Linked devices: a device's leaf carries, in its credential, the signature key of the leaf it belongs
@@ -581,6 +583,8 @@ export class Client {
   }
 
   isMoved() { return ["pending", "claimed"].includes(this.moved?.status); }
+  // Back to the front, or the network is back: reconnect to the relays now (not after the retry delay).
+  wake() { if (!this.isMoved()) this.pool?.wake?.(); }
   // Stops this copy at once (its state goes to the app): no relay, no timer, nothing sent.
   async pause(transfer) {
     this.moved = transfer;
@@ -961,6 +965,15 @@ export class Client {
       await this.publishLink(link, { t: "hello", n: this.me.name, d: link.myLabel }, b64u.enc(eph.pub));
       await this.save();
       await this.resubscribe();
+      if (!handoff) {
+        // The code shows on this screen at once, to compare with the other device's; the conversations
+        // follow (keys for each, the history uploaded: it can take a while), "link.sharing" meanwhile.
+        link.sharing = true;
+        this.enqueue(async () => {
+          try { await this.shareConvs(link, this.convs); } finally { link.sharing = false; await this.save(); this.onChange(); }
+        });
+        return link;
+      }
       const shares = await this.shareConvs(link, this.convs);
       if (handoff) {
         link.handoff = true;
@@ -1079,6 +1092,8 @@ export class Client {
     let body;
     try { body = await unseal(link.key, "link", env.b); } catch { return; }
     if (body?.t === "share") { await this.onLinkShare(link, body); link.gotShares = (link.gotShares || 0) + 1; }
+    if (body?.t === "book") await this.onLinkBook(link, body);
+    if (body?.t === "unlinked") await this.onBook?.(null, link); // the other device unlinked this one: its contacts go
     if (body?.t === "joins") { await this.onLinkJoins(link, body); link.gotJoins = (link.gotJoins || 0) + (Array.isArray(body.joins) ? body.joins.length : 0); }
     if (body?.t === "handoff-done" && link.role === "new") {
       link.handoffNext = str(body.next, 20);
@@ -1088,6 +1103,33 @@ export class Client {
     const want = link.handoffWant;
     if (want && !link.handoffDone && (link.gotShares || 0) >= want.s && (link.gotJoins || 0) >= want.j) link.handoffDone = true;
     if (body?.t === "share" || body?.t === "joins" || body?.t === "handoff-done") await this.save();
+  }
+
+  // The phone's address book, for the devices linked to it (a computer's browser cannot read contacts):
+  // uploaded encrypted with a fresh key that only travels in the link's channel, like the history. Sent
+  // again to a device only when it changed (link.bookSig). list: [{ name, tels, emails }].
+  async sendBook(list) {
+    return this.enqueue(async () => {
+      const links = this.links.filter((l) => l.key && l.confirmed && !l.handoff);
+      if (!links.length || !Array.isArray(list)) return;
+      const bytes = te.encode(JSON.stringify({ v: 1, book: list }));
+      const sig = hex(await sha256(bytes)).slice(0, 16);
+      const due = links.filter((l) => l.bookSig !== sig);
+      if (!due.length) return;
+      const meta = await encryptAndUpload(bytes, { name: "contacts", mime: "application/octet-stream" });
+      for (const l of due) {
+        const res = await this.publishLink(l, { t: "book", a: meta, n: list.length });
+        if (res?.some((r) => r.ok)) l.bookSig = sig;
+      }
+      await this.save();
+    });
+  }
+  async onLinkBook(link, body) {
+    const meta = cleanFile({ ...body.a, name: "contacts", mime: "application/octet-stream" });
+    if (!meta) return;
+    let data;
+    try { data = JSON.parse(td.decode(await downloadAndDecrypt(meta))); } catch (e) { console.warn("contacts from", link.label, e); return; }
+    if (Array.isArray(data?.book)) await this.onBook?.(data.book, link);
   }
 
   async onLinkShare(link, body) {
@@ -1158,6 +1200,7 @@ export class Client {
         if (leafIndexOfKey(this.loadState(conv), key) == null) continue; // not added yet: request cancelled
         await this.request(conv, { type: "device-remove", target: key });
       }
+      if (link.key) await this.publishLink(link, { t: "unlinked" }).catch(() => {}); // the other device drops what came from here
       this.links = this.links.filter((l) => l !== link);
       await this.save();
       await this.resubscribe();
@@ -2125,11 +2168,12 @@ export class Client {
       else if (m.t === "card") conv.messages.push({ ...base, text: m.text, buttons: m.buttons, re: m.re });
       else if (m.t === "poll") conv.messages.push({ ...base, poll: { q: m.q, opts: m.opts, multi: m.multi, votes: {}, closed: false } });
       else if (m.t === "loc") conv.messages.push({ ...base, loc: { lat: m.lat, lon: m.lon, acc: m.acc, until: m.until } });
-      else conv.messages.push({ ...base, text: m.text, re: m.re });
+      else conv.messages.push({ ...base, text: m.text, re: m.re, ...(m.mn ? { mn: m.mn } : {}) });
       conv.messages.sort((a, b) => a.ts - b.ts);
       if (!mine) {
         conv.unread = (conv.unread || 0) + 1;
         const added = conv.messages.find((y) => y.uid === uid);
+        if (conv.kind === "group" && m.mn?.includes(conv.myPerson)) { added.mentionsMe = true; conv.mentions = (conv.mentions || 0) + 1; }
         if (sender?.key) {
           added.acked = "d";
           this.queueReceipt(conv, "d", [{ k: sender.key, i: m.id }]);
@@ -2162,17 +2206,18 @@ export class Client {
   }
 
   // --- sending --------------------------------------------------------------------------------
-  async send(convId, text, { re } = {}) {
+  async send(convId, text, { re, mn } = {}) {
     const conv = this.convs.find((c) => c.id === convId);
     if (!conv) return;
+    mn = cleanMentions(mn);
     // Shown at once ("sending"), without waiting for its turn in the queue (other messages, receipts).
-    const local = { id: newId(), from: "me", ts: Date.now(), text, ...(re ? { re } : {}), status: "sending" };
+    const local = { id: newId(), from: "me", ts: Date.now(), text, ...(re ? { re } : {}), ...(mn ? { mn } : {}), status: "sending" };
     conv.messages.push(local);
     this.onChange();
     const r = await this.enqueue(async () => {
       try {
         await this.maintainKeys(conv);
-        return await this._sendPayload(conv, re ? { text, re } : { text }, {}, local);
+        return await this._sendPayload(conv, { text, ...(re ? { re } : {}), ...(mn ? { mn } : {}) }, {}, local);
       } catch (e) {
         local.status = "failed";
         await this.save();
@@ -2424,7 +2469,7 @@ export class Client {
       const conv = this.convs.find((c) => c.id === convId);
       const m = conv?.messages.find((x) => x.id === msgId && x.from === "me" && ["undelivered", "failed"].includes(x.status));
       if (!m || m.file || m.poll || m.loc || !m.text) return;
-      await this._sendPayload(conv, m.re ? { text: m.text, re: m.re } : { text: m.text }, {}, m);
+      await this._sendPayload(conv, { text: m.text, ...(m.re ? { re: m.re } : {}), ...(m.mn ? { mn: m.mn } : {}) }, {}, m);
     });
   }
 
@@ -2564,7 +2609,7 @@ export class Client {
       const r = this.refOf(c, m);
       if (r?.k) { refs.push(r); m.acked = "r"; }
     }
-    if (c.unread || refs.length) { c.unread = 0; await this.save(); }
+    if (c.unread || c.mentions || refs.length) { c.unread = 0; c.mentions = 0; await this.save(); }
     if (refs.length && this.prefs.readReceipts !== false) this.queueReceipt(c, "r", refs); // setting: do not tell when I read
   }
 
