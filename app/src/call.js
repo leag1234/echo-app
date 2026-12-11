@@ -4,12 +4,29 @@ import { formatLocale, getRegion } from "./i18n.js";
 // fingerprints and the network addresses) travel inside the Echo conversation, so they are encrypted
 // and authenticated by MLS: nobody can put themselves in the middle of the media.
 //
-// To find each other behind home routers, each side asks a public STUN server for its public address.
-// That server sees the IP address and that a call is being set up, nothing else. There is no TURN relay:
+// To find each other behind home routers, each side asks public STUN servers for its public address.
+// They see the IP address and that a call is being set up, nothing else. There is no TURN relay:
 // networks that forbid direct connections (some mobile and corporate networks) cannot call for now.
 // Session descriptions are sent complete (no "trickle"): one offer, one answer.
 
-export const STUN_SERVERS = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
+// European STUN servers, each run by a different operator and hosted in Europe (all answered, December
+// 2026; tools/audit.py checks them before every release). The browser asks every server it is given, so
+// each call draws two at random: no single operator sees every call, and one down still leaves the other.
+export const STUN_POOL = [
+  "stun:stun.linphone.org:3478", // Belledonne Communications, France
+  "stun:stun.ippi.fr:3478", // ippi, France
+  "stun:stun.voys.nl:3478", // Voys, Netherlands
+  "stun:stun.1und1.de:3478", // 1&1 / IONOS, Germany
+  "stun:stun.t-online.de:3478", // Deutsche Telekom, Germany
+  "stun:stun.easybell.de:3478", // easybell, Germany
+  "stun:stun.nextcloud.com:443", // Nextcloud, Germany (port 443: let through by most filtered networks)
+  "stun:stun.tel.lu:3478", // Luxembourg
+];
+export function drawStun(n = 2) {
+  const pool = [...STUN_POOL], out = [];
+  while (out.length < n && pool.length) out.push(pool.splice(crypto.getRandomValues(new Uint32Array(1))[0] % pool.length, 1)[0]);
+  return [{ urls: out }];
+}
 const RING_MS = 45000; // unanswered after that
 const OFFER_FRESH_MS = 60000; // older offers (received late, from the backlog) are ignored
 
@@ -94,7 +111,9 @@ export class Calls {
   }
 
   peer() {
-    const pc = new RTCPeerConnection({ iceServers: this.client.tor ? [] : STUN_SERVERS });
+    const c0 = this.call;
+    if (c0) c0.ice ||= drawStun(); // drawn once per call
+    const pc = new RTCPeerConnection({ iceServers: this.client.tor ? [] : c0?.ice || drawStun() });
     pc.ontrack = (e) => {
       if (!this.call) return;
       this.call.remote ||= new MediaStream();
@@ -271,7 +290,8 @@ export class Calls {
   groupPeer(c, sender) {
     const old = c.peers.get(sender.key);
     if (old) { try { old.pc.close(); } catch {} }
-    const pc = new RTCPeerConnection({ iceServers: this.client.tor ? [] : STUN_SERVERS });
+    c.ice ||= drawStun(); // the same two for every connection of this call
+    const pc = new RTCPeerConnection({ iceServers: this.client.tor ? [] : c.ice });
     const p = { key: sender.key, name: sender.name || "", pc, remote: new MediaStream(), connected: false, created: Date.now() };
     c.peers.set(sender.key, p);
     pc.ontrack = (e) => { if (c.peers.get(p.key) !== p) return; p.remote.addTrack(e.track); this.onChange(); };
