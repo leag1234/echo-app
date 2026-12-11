@@ -430,6 +430,12 @@ function cleanPayloadOf(m, now) {
     if (!k || !cid || ((k === "offer" || k === "answer") && !sdp)) return null;
     return { id: m.id, ts, t: m.t, k, cid, sdp, to, video: m.video === true, r: str(m.r, 20) || undefined };
   }
+  if (m.t === "rejoin") {
+    // A member that fell behind (it missed a commit) asks the creator to take it in again: a fresh
+    // KeyPackage, where to put the Welcome (wt) and the key to seal it with (wk), signed by its leaf key.
+    const ok = typeof m.kp === "string" && m.kp.length < 60000 && /^[0-9a-f]{32}$/.test(m.wt) && typeof m.wk === "string" && m.wk.length === 44 && typeof m.sig === "string" && m.sig.length < 8000;
+    return ok ? { id: m.id, ts, t: m.t, kp: m.kp, wt: m.wt, wk: m.wk, sig: m.sig } : null;
+  }
   if (m.t === "push") {
     const target = cleanPushTarget(m.p);
     return target ? { id: m.id, ts, t: m.t, p: target } : null;
@@ -642,16 +648,23 @@ export class Client {
     this.scheduleTimer = setInterval(() => this.enqueue(() => this.flushScheduled()), 15000);
     this.ephemeralTimer = setInterval(() => this.enqueue(() => this.sweepEphemeral()), 2000);
     setTimeout(() => this.enqueue(() => this.flushScheduled()), 3000);
+    // Events kept until a relay took them (commits, Welcomes): again every minute, and right after start.
+    this.keptTimer = setInterval(() => this.resendKept().catch((e) => console.warn("kept events", e)), 60000);
+    setTimeout(() => this.resendKept().catch(() => {}), 5000);
   }
 
   isMoved() { return ["pending", "claimed"].includes(this.moved?.status); }
   // Back to the front, or the network is back: reconnect to the relays now (not after the retry delay).
-  wake() { if (!this.isMoved()) this.pool?.wake?.(); }
+  wake() {
+    if (this.isMoved()) return;
+    this.pool?.wake?.();
+    setTimeout(() => this.resendKept().catch(() => {}), 3000); // once the relays are back
+  }
   // Stops this copy at once (its state goes to the app): no relay, no timer, nothing sent.
   async pause(transfer) {
     this.moved = transfer;
     await this.store.set("transfer", transfer);
-    clearTimeout(this.maintenanceTimer); clearInterval(this.scheduleTimer); clearInterval(this.ephemeralTimer);
+    clearTimeout(this.maintenanceTimer); clearInterval(this.scheduleTimer); clearInterval(this.ephemeralTimer); clearInterval(this.keptTimer);
     this.pool?.close();
     this.onChange();
   }
@@ -669,6 +682,7 @@ export class Client {
   //   renewing daily costs the creator a few dozen commits per day, not 1,000.
   async maintainKeys(conv) {
     if (!conv || conv.removed) return;
+    if (conv.buffer?.length) this.checkBehind(conv);
     if (Date.now() - (conv.keysRefreshed || conv.created) < this.updateIntervalMs) return;
     if (conv.myIndex === 0) {
       await this._commit(conv); // also answers the requests waiting for the next batch
@@ -728,8 +742,11 @@ export class Client {
     this.seen.add(evt.id);
     await this.applyState(conv, res.newState, before);
     conv.keysRefreshed = Date.now();
+    // Kept until a relay has taken it: a commit lost on the way (published while the relays were still
+    // reconnecting, and the app frozen before they did) left the other members behind for good.
+    this.keep(conv, evt);
     await this.save(); // never publish a commit we could lose locally
-    await this.pool.publish(evt);
+    await this.publishKept(conv, evt);
     if (used.length && res.welcome) await this.publishRequestWelcomes(conv, used, res.welcome, ctl, before);
     return res;
   }
@@ -781,15 +798,37 @@ export class Client {
   async publishRequestWelcomes(conv, used, welcome, ctl, state) {
     const w = b64(encode(mlsMessageEncoder, welcome));
     const sig = await this.signLabeled(this.csOf(state).impl, state.signaturePrivateKey, "request-welcome", `${hex(state.groupContext.groupId)}|${hex(await sha256(unb64(w)))}`);
-    if (used.some((r) => r.type === "rekey")) {
-      const out = await this.bigEvent({ tags: [["h", this.ctlTag(conv)]], content: await seal(ctl, "rekey-welcome", { w, sig }) });
-      this.seen.add(out.id);
-      await this.pool.publish(out);
+    const outs = [];
+    if (used.some((r) => r.type === "rekey" && !r.wt)) outs.push(await this.bigEvent({ tags: [["h", this.ctlTag(conv)]], content: await seal(ctl, "rekey-welcome", { w, sig }) }));
+    for (const r of used.filter((r) => r.type === "device-add")) outs.push(await this.bigEvent({ tags: [["h", r.wt]], content: await seal(unb64(r.wk), "device-welcome", { w, sig }) }));
+    // A member that had fallen behind (rejoin): on the tag it gave, sealed with the key it gave.
+    for (const r of used.filter((r) => r.type === "rekey" && r.wt)) outs.push(await this.bigEvent({ tags: [["h", r.wt]], content: await seal(unb64(r.wk), "rejoin-welcome", { w, sig }) }));
+    for (const out of outs) { this.seen.add(out.id); this.keep(conv, out); }
+    if (outs.length) await this.save();
+    for (const out of outs) await this.publishKept(conv, out);
+  }
+
+  // Events that must not be lost (commits, the Welcomes answering requests): kept with the conversation
+  // until at least one relay has accepted them, and sent again when the relays are back (wake, and every
+  // minute). A week at most.
+  keep(conv, evt) {
+    conv.kept = [...(conv.kept || []).filter((o) => Date.now() - o.at < 7 * 86400000), { evt, at: Date.now() }].slice(-50);
+  }
+  async publishKept(conv, evt) {
+    const res = await this.pool.publish(evt);
+    if (res.some((r) => r.ok)) {
+      conv.kept = (conv.kept || []).filter((o) => o.evt.id !== evt.id);
+      await this.save();
+      return true;
     }
-    for (const r of used.filter((r) => r.type === "device-add")) {
-      const out = await this.bigEvent({ tags: [["h", r.wt]], content: await seal(unb64(r.wk), "device-welcome", { w, sig }) });
-      this.seen.add(out.id);
-      await this.pool.publish(out);
+    return false;
+  }
+  async resendKept() {
+    for (const conv of this.convs) {
+      for (const o of [...(conv.kept || [])]) {
+        if (Date.now() - o.at > 7 * 86400000) { conv.kept = conv.kept.filter((x) => x !== o); continue; }
+        if (await this.publishKept(conv, o.evt)) console.info("kept event: sent again", o.evt.id.slice(0, 8));
+      }
     }
   }
 
@@ -872,6 +911,87 @@ export class Client {
     this.seen.add(evt.id);
     await this.save();
     await this.pool.publish(evt);
+  }
+
+  // --- a member that fell behind ----------------------------------------------------------------
+  // It missed a commit (lost on the way), so it cannot read the group any more, and its key renewal
+  // requests (sealed with the control secret of its old epoch) cannot be read by the creator either. What
+  // the creator can still read is a message from that old epoch (MLS keeps a few past epochs): the member
+  // asks to be taken in again there, with a fresh KeyPackage and where to put the Welcome. The creator
+  // replaces its leaf (Remove + Add, like a key renewal) and seals the Welcome for it alone.
+  rejoinSigned(state, kpBytes, wt, wk) {
+    return new Uint8Array([...te.encode(`oc/v1/rejoin|${hex(state.groupContext.groupId)}|${wt}|${wk}|`), ...kpBytes]);
+  }
+  // Called when messages from a later epoch wait unread: after a while (2 minutes), ask, at most every 10.
+  checkBehind(conv) {
+    if (conv.myIndex === 0 || conv.removed || conv.left || !conv.buffer?.length) return;
+    conv.behindSince ||= Date.now();
+    if (Date.now() - conv.behindSince < (this.behindMs ?? 120000)) return;
+    if (conv.rejoin && Date.now() - conv.rejoin.requested < (this.rejoinEveryMs ?? 600000)) return;
+    conv.rejoin = { requested: Date.now() }; // at once, so that a burst of messages asks once
+    setTimeout(() => this.enqueue(() => this._requestRejoin(conv)).catch((e) => console.warn("rejoin", e)), 0);
+  }
+  async _requestRejoin(conv) {
+    const state = this.loadState(conv);
+    const own = getOwnLeafNode(state);
+    const { impl } = this.csOf(state);
+    const kp = await generateKeyPackageWithKey({ credential: own.credential, signatureKeyPair: getOwnSignatureKeyPair(state), cipherSuite: impl });
+    const kpBytes = encode(mlsMessageEncoder, { keyPackage: kp.publicPackage, wireformat: wireformats.mls_key_package, version: protocolVersions.mls10 });
+    const wt = hex(crypto.getRandomValues(new Uint8Array(16)));
+    const wk = b64(crypto.getRandomValues(new Uint8Array(32)));
+    const sig = await impl.signature.sign(state.signaturePrivateKey, this.rejoinSigned(state, kpBytes, wt, wk));
+    conv.rejoin = { requested: Date.now(), wt, wk, kp: encode(keyPackageEncoder, kp.publicPackage), priv: encode(privateKeyPackageEncoder, kp.privatePackage) };
+    console.info("rejoin: asking the creator to take us in again", conv.id);
+    await this._sendControl(conv, { t: "rejoin", kp: b64(kpBytes), wt, wk, sig: b64(sig) });
+    await this.resubscribe(); // the Welcome comes on wt
+  }
+  // Creator side: the request came from a past epoch; the member is identified by its signature key.
+  async onRejoin(conv, sender, m) {
+    if (Date.now() - m.ts > 2 * 3600000) return; // an old request (its time is inside the encryption)
+    const state = this.loadState(conv);
+    const kpBytes = unb64(m.kp);
+    let kpMsg;
+    try { kpMsg = decode(mlsMessageDecoder, kpBytes); } catch { return; }
+    if (kpMsg?.wireformat !== wireformats.mls_key_package) return;
+    const nl = kpMsg.keyPackage.leafNode;
+    const key = hex(nl.signaturePublicKey);
+    if (key.slice(0, 16) !== sender.key) return; // its own key only
+    const idx = leafIndexOfKey(state, key);
+    if (idx == null || idx === 0) return;
+    const leaf = getLeafNodeAt(state, idx);
+    if (hex(leaf.credential.identity) !== hex(nl.credential.identity)) return; // same identity
+    const { impl } = this.csOf(state);
+    if (!(await impl.signature.verify(leaf.signaturePublicKey, this.rejoinSigned(state, kpBytes, m.wt, m.wk), unb64(m.sig)).catch(() => false))) return;
+    const epoch = String(state.groupContext.epoch);
+    const req = { type: "rekey", leaf: idx, epoch, kp: m.kp, key, wt: m.wt, wk: m.wk };
+    conv.requests = [...(conv.requests || []).filter((r) => !(r.type === "rekey" && r.leaf === idx)), req].slice(-1000);
+    console.info("rejoin: taking a member in again", idx);
+    this.scheduleFlush(conv);
+  }
+  // Member side: the Welcome on our tag, signed by the creator of this group.
+  async onRejoinWelcome(conv, evt) {
+    const r = conv.rejoin;
+    if (!r?.priv) return;
+    let body;
+    try { body = await unseal(unb64(r.wk), "rejoin-welcome", evt.content); } catch { return; }
+    if (typeof body?.w !== "string" || typeof body.sig !== "string") return;
+    const state = this.loadState(conv);
+    const creatorKey = getGroupMembers(state)[0].signaturePublicKey;
+    if (!(await this.verifyLabeled(this.csOf(state).impl, creatorKey, "request-welcome", `${hex(state.groupContext.groupId)}|${hex(await sha256(unb64(body.w)))}`, body.sig))) return;
+    const msg = decode(mlsMessageDecoder, unb64(body.w));
+    if (msg?.wireformat !== wireformats.mls_welcome) return;
+    let next;
+    try { next = await joinGroup({ context: this.csOf(state).ctx, welcome: msg.welcome, keyPackage: decode(keyPackageDecoder, r.kp), privateKeys: decode(privateKeyPackageDecoder, r.priv) }); } catch { return; }
+    if (hex(next.groupContext.groupId) !== hex(state.groupContext.groupId) || hex(getGroupMembers(next)[0].signaturePublicKey) !== hex(creatorKey)) return;
+    conv.rejoin = null;
+    conv.rekeys = [];
+    conv.keysRefreshed = Date.now();
+    await this.applyState(conv, next, state);
+    const buffered = conv.buffer || [];
+    conv.buffer = [];
+    for (const c of buffered) await this.onGroupMessage(conv, c); // the ones of the epoch we missed stay unreadable
+    console.info("rejoin: back in the group", conv.id);
+    await this.resubscribe();
   }
 
   // Control messages: a request (creator side) or the Welcome answering our key renewal (member side).
@@ -1637,7 +1757,7 @@ export class Client {
     for (const j of this.joins.filter((j) => j.zw && j.status === "joined" && Date.now() - j.created < week))
       filters.push({ kinds: [KIND], "#h": [j.welcomeTag], since: Math.floor(j.created / 1000) - 600 });
     for (const c of this.convs)
-      filters.push({ kinds: [KIND, EPH_KIND], "#h": [c.tag, this.ctlTag(c)], since: Math.floor(c.created / 1000) - 3 * 86400 });
+      filters.push({ kinds: [KIND, EPH_KIND], "#h": [c.tag, this.ctlTag(c), c.rejoin?.wt].filter(Boolean), since: Math.floor(c.created / 1000) - 3 * 86400 });
     for (const l of this.links)
       filters.push({ kinds: [KIND], "#h": [l.tagIn, l.wtIn], since: Math.floor(l.created / 1000) - 600 });
     for (const tag of this.peeks.keys())
@@ -1832,6 +1952,7 @@ export class Client {
     const join = this.joins.find((j) => j.welcomeTag === h && (j.status === "waiting" || (j.zw && j.status === "joined")));
     const conv = this.convs.find((c) => c.tag === h);
     const ctl = !conv && this.convs.find((c) => this.ctlTag(c) === h);
+    const rejoin = !conv && !ctl && this.convs.find((c) => c.rejoin?.wt === h);
     const hello = this.peeks.has(h) || this.joins.some((j) => j.helloTag === h);
     const link = this.links.find((l) => l.tagIn === h || l.wtIn === h);
     this.seen.add(evt.id);
@@ -1839,6 +1960,7 @@ export class Client {
     else if (join) await this.onWelcome(join, evt);
     else if (conv) await this.onGroupMessage(conv, evt.content);
     else if (ctl) await this.onControl(ctl, evt);
+    else if (rejoin) await this.onRejoinWelcome(rejoin, evt);
     else if (hello) await this.onHello(h, evt);
     else if (link) await this.onLinkEvent(link, h, evt);
     await this.save();
@@ -2264,6 +2386,7 @@ export class Client {
 
   // After a membership change: new safety code (to compare again) and a line in the conversation.
   async applyState(conv, state, before) {
+    conv.behindSince = null;
     const wasList = memberList(before), nowList = memberList(state);
     const wasKeys = new Set(wasList.map((m) => m.key)), nowKeys = new Set(nowList.map((m) => m.key));
     const addedL = nowList.filter((m) => !wasKeys.has(m.key)), goneL = wasList.filter((m) => !nowKeys.has(m.key));
@@ -2291,7 +2414,7 @@ export class Client {
     if (epoch != null && epoch > state.groupContext.epoch) {
       // From a later epoch: the commit that leads there has not arrived yet (relays do not preserve order).
       // Bounded, and only for the next few epochs, so junk cannot evict real messages.
-      if (epoch <= state.groupContext.epoch + 3n) this.bufferMessage(conv, content);
+      if (epoch <= state.groupContext.epoch + 3n) { this.bufferMessage(conv, content); this.checkBehind(conv); }
       return;
     }
     let res;
@@ -2333,7 +2456,7 @@ export class Client {
       // Strict ("online only"): the relay's timestamp is not authenticated (a relay can sign a stored event
       // again, later); the sender's, inside the encryption, is. Too old: never shown (2 minutes of clock skew).
       if (m.x && now - m.ts > (this.strictDeliveryMs ?? 20000) + 120000) return;
-      if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "loc-update", "strict", "gone", "push", "call", "prof"].includes(m.t)) return this.onMeta(conv, sender, m);
+      if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "loc-update", "strict", "gone", "push", "call", "prof", "rejoin"].includes(m.t)) return this.onMeta(conv, sender, m);
       // Ids are chosen by senders: de-duplicate per sender key, so nobody can shadow someone else's message.
       const uid = `${sender?.key || "?"}:${m.id}`;
       if (conv.messages.some((x) => x.uid === uid)) return;
@@ -2456,6 +2579,11 @@ export class Client {
       if (mine) conv.strict.me = m.on; else conv.strict.peer = m.on;
       if (m.on) conv.strict.ttl = m.ttl;
       this.strictChanged(conv, mine ? null : sender.name);
+      return;
+    }
+    if (m.t === "rejoin") {
+      if (conv.myIndex !== 0 || !sender?.key || sender.key === this.myKey(conv)) return;
+      setTimeout(() => this.enqueue(() => this.onRejoin(conv, sender, m)).catch((e) => console.warn("rejoin", e)), 0);
       return;
     }
     if (m.t === "call") {

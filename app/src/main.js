@@ -3379,7 +3379,7 @@ async function start() {
   client.onBook = onBookFromLink;
   client.onErase = onErase;
   calls = new Calls(client, { onChange: () => { renderCall(); render(); }, onLine: (id, key, params) => client.addCallLine(id, key, params), t });
-  if (globalThis.OC_TEST_RELAY) window.__echo = { client, calls }; // tests only (set by the test scripts)
+  if (globalThis.OC_TEST_RELAY || globalThis.OC_DEBUG_HOOK) window.__echo = { client, calls }; // tests and remote debugging only (set before the page loads)
   // Countdowns of ephemeral messages on the open conversation: refreshed every 5 s.
   setInterval(() => {
     const c = view.name === "chat" && client.convs.find((x) => x.id === view.id);

@@ -44,6 +44,9 @@ const JOIN_WAIT_MS = 20000; // joined, and nobody connected after that: the call
 const HERE_EVERY_MS = 40000;
 const HERE_FRESH_MS = 90000;
 
+// What happens in a call, for remote debugging (no addresses, no session descriptions).
+const trace = (...a) => console.info("call:", ...a);
+
 const newCid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 // Test hook: synthetic camera and microphone (no device permission needed).
@@ -223,6 +226,7 @@ export class Calls {
   }
 
   async onSignal(conv, sender, m, mine) {
+    if (conv.kind !== "group") trace("signal", m.k, mine ? "(mine)" : "", "call:", this.call?.status || "none");
     const c = this.call;
     if (conv.kind === "group") return this.onGroupSignal(conv, sender, m, mine);
     if (m.k === "offer") {
@@ -264,7 +268,7 @@ export class Calls {
     const cid = newCid();
     this.call = { group: true, cid, convId: conv.id, dir: "out", video, status: "starting", peerName: conv.label || conv.name || "", started: Date.now(), peers: new Map() };
     this.onChange();
-    try { this.call.local = await this.media(video, true); } catch { this.end("media"); return; }
+    try { this.call.local = await this.media(video, true); } catch (e) { trace("media failed", e?.name, e?.message); this.end("media"); return; }
     if (this.call?.cid !== cid) return;
     this.call.status = "waiting";
     this.ringback();
@@ -279,8 +283,9 @@ export class Calls {
     c.status = "joining";
     this.stopRing();
     this.onChange();
-    try { c.local = await this.media(c.video, true); } catch { this.end("media"); return; }
+    try { c.local = await this.media(c.video, true); } catch (e) { trace("media failed", e?.name, e?.message); this.end("media"); return; }
     if (this.call !== c) return;
+    trace("joining", c.cid);
     await this.client.sendCall(c.convId, { k: "join", cid: c.cid, video: c.video });
     this.heartbeat(c);
     setTimeout(() => { if (this.call === c && c.status === "joining" && ![...c.peers.values()].some((p) => p.connected)) this.end("failed"); }, JOIN_WAIT_MS);
@@ -302,6 +307,7 @@ export class Calls {
         if (c.status !== "connected") { c.status = "connected"; c.connected = Date.now(); this.stopRing(); }
         this.onChange();
       }
+      trace("peer", p.name, pc.connectionState, "ice:", pc.iceConnectionState);
       if (pc.connectionState === "failed") { p.failed = true; this.dropPeer(c, p.key); }
     };
     for (const tr of c.local.getTracks()) pc.addTrack(tr, c.local);
@@ -363,6 +369,7 @@ export class Calls {
   }
 
   async onGroupSignal(conv, sender, m, mine) {
+    trace("group signal", m.k, "from", sender.name, mine ? "(mine)" : "", "to me:", m.to ? m.to === this.client.myKey(conv) : "-", "call:", this.call?.status || "none", this.call?.cid === m.cid ? "same cid" : "other cid");
     this.track(conv, sender, m);
     const c = this.call;
     const me = this.client.myKey(conv);
