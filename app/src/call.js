@@ -76,20 +76,40 @@ function preferCodecs(pc) {
     try { t.setCodecPreferences(order); } catch {}
   }
 }
-// The group budget, per stream: video at most 60 kbit/s and 5 frames per second, scaled down to 160 px
-// wide if the camera gives more; audio at most 24 kbit/s.
-async function limitSenders(pc) {
+// The group budget, per stream, in three levels chosen for each connection from what the network allows
+// (adapt): "normal" video 160 px wide, 5 frames per second, at most 60 kbit/s, audio 24 kbit/s; "low"
+// video 80 px wide, 2 frames per second, at most 10 kbit/s, audio 12 kbit/s; "audio" no video at all,
+// audio 10 kbit/s. Opus stays clear down to about 8 kbit/s.
+export const TIERS = {
+  normal: { width: GROUP_VIDEO.width, fps: GROUP_VIDEO.frameRate, video: GROUP_VIDEO_BPS, audio: GROUP_AUDIO_BPS },
+  low: { width: 80, fps: 2, video: 10000, audio: 12000 },
+  audio: { width: 80, fps: 1, video: 0, audio: 10000 },
+};
+async function limitSenders(pc, tier = "normal") {
+  const t = TIERS[tier];
   for (const s of pc.getSenders()) {
     if (!s.track) continue;
     const p = s.getParameters();
     if (!p.encodings?.length) p.encodings = [{}];
     if (s.track.kind === "video") {
       const w = s.track.getSettings?.().width || GROUP_VIDEO.width;
-      Object.assign(p.encodings[0], { maxBitrate: GROUP_VIDEO_BPS, maxFramerate: GROUP_VIDEO.frameRate, scaleResolutionDownBy: Math.max(1, w / GROUP_VIDEO.width) });
+      Object.assign(p.encodings[0], { active: t.video > 0, maxBitrate: Math.max(t.video, 5000), maxFramerate: t.fps, scaleResolutionDownBy: Math.max(1, w / t.width) });
       p.degradationPreference = "maintain-resolution";
-    } else Object.assign(p.encodings[0], { maxBitrate: GROUP_AUDIO_BPS });
+    } else Object.assign(p.encodings[0], { maxBitrate: t.audio });
     try { await s.setParameters(p); } catch (e) { console.warn("call: limits not applied", e); }
   }
+}
+// Which level a connection can take, from its statistics: the bandwidth WebRTC estimates towards that
+// person, the share of packets lost on the way (reported by them), the round trip time.
+export function tierFor({ avail, loss, rtt }, current) {
+  const order = ["audio", "low", "normal"];
+  const terrible = (avail && avail < 35000) || loss > 0.2 || rtt > 1.5;
+  const bad = (avail && avail < 100000) || loss > 0.08 || rtt > 0.8;
+  const good = (!avail || avail > 160000) && loss < 0.02 && rtt < 0.4;
+  if (terrible) return "audio";
+  if (bad) return order.indexOf(current) > 1 ? "low" : current;
+  if (good) return order[Math.min(order.indexOf(current) + 1, 2)];
+  return current;
 }
 
 export class Calls {
@@ -197,6 +217,7 @@ export class Calls {
     this.call = null;
     this.stopRing();
     clearInterval(c.here);
+    clearInterval(c.adapting);
     try { c.pc?.close(); } catch {}
     for (const p of c.peers?.values() || []) { try { p.pc.close(); } catch {} }
     c.local?.getTracks().forEach((tr) => tr.stop());
@@ -297,7 +318,7 @@ export class Calls {
     if (old) { try { old.pc.close(); } catch {} }
     c.ice ||= drawStun(); // the same two for every connection of this call
     const pc = new RTCPeerConnection({ iceServers: this.client.tor ? [] : c.ice });
-    const p = { key: sender.key, name: sender.name || "", pc, remote: new MediaStream(), connected: false, created: Date.now() };
+    const p = { key: sender.key, name: sender.name || "", pc, remote: new MediaStream(), connected: false, created: Date.now(), tier: "normal", goodSince: 0 };
     c.peers.set(sender.key, p);
     pc.ontrack = (e) => { if (c.peers.get(p.key) !== p) return; p.remote.addTrack(e.track); this.onChange(); };
     pc.onconnectionstatechange = () => {
@@ -360,8 +381,42 @@ export class Calls {
     this.call = { group: true, cid: o.cid, convId, dir: "in", video: !!o.video, status: "incoming", peerName: conv.label || conv.name || "", from: "", started: Date.now(), peers: new Map() };
     await this.joinGroup(this.call);
   }
+  // Every 3 s, for each connection: down a level at once when the network is bad, back up one level
+  // after 15 s of good network. this.forceTier (tests): that level for every connection.
+  async adapt(c) {
+    if (this.call !== c) { clearInterval(c.adapting); return; }
+    for (const p of c.peers.values()) {
+      if (!p.connected) continue;
+      let next = this.forceTier;
+      if (!next) {
+        let avail = 0, rtt = 0, lost = 0, sent = 0;
+        try {
+          (await p.pc.getStats()).forEach((s) => {
+            if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") { avail = s.availableOutgoingBitrate || 0; rtt = s.currentRoundTripTime || 0; }
+            if (s.type === "remote-inbound-rtp") { lost += s.packetsLost || 0; }
+            if (s.type === "outbound-rtp") { sent += s.packetsSent || 0; }
+          });
+        } catch { continue; }
+        const loss = p.lastSent != null && sent > p.lastSent ? Math.max(0, (lost - p.lastLost) / (sent - p.lastSent)) : 0;
+        p.lastLost = lost; p.lastSent = sent;
+        const want = tierFor({ avail, loss, rtt }, p.tier);
+        const up = ["audio", "low", "normal"].indexOf(want) > ["audio", "low", "normal"].indexOf(p.tier);
+        if (up) { p.goodSince ||= Date.now(); if (Date.now() - p.goodSince < 15000) continue; } else p.goodSince = 0;
+        next = want;
+      }
+      if (next === p.tier) continue;
+      trace("level", p.name, p.tier, "->", next);
+      p.tier = next;
+      p.goodSince = 0;
+      await limitSenders(p.pc, next);
+      this.onChange();
+    }
+  }
+
   heartbeat(c) {
     clearInterval(c.here);
+    clearInterval(c.adapting);
+    c.adapting = setInterval(() => this.adapt(c).catch(() => {}), 3000);
     c.here = setInterval(() => {
       if (this.call !== c) { clearInterval(c.here); return; }
       this.client.sendCall(c.convId, { k: "here", cid: c.cid, video: c.video }).catch(() => {});
@@ -392,7 +447,7 @@ export class Calls {
       if (known && m.ts <= known.created) return;
       const p = this.groupPeer(c, sender);
       await p.pc.setLocalDescription(await p.pc.createOffer());
-      await limitSenders(p.pc);
+      await limitSenders(p.pc, p.tier);
       const sdp = await this.described(p.pc);
       if (this.call !== c || c.peers.get(p.key) !== p) return;
       await this.client.sendCall(c.convId, { k: "offer", cid: c.cid, to: p.key, sdp, video: c.video });
@@ -403,7 +458,7 @@ export class Calls {
       const p = this.groupPeer(c, sender);
       await p.pc.setRemoteDescription({ type: "offer", sdp: m.sdp });
       await p.pc.setLocalDescription(await p.pc.createAnswer());
-      await limitSenders(p.pc);
+      await limitSenders(p.pc, p.tier);
       const sdp = await this.described(p.pc);
       if (this.call !== c || c.peers.get(p.key) !== p) return;
       await this.client.sendCall(c.convId, { k: "answer", cid: c.cid, to: p.key, sdp });
@@ -416,7 +471,12 @@ export class Calls {
       await p.pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
       return;
     }
-    if (m.k === "leave") this.dropPeer(c, sender.key);
+    if (m.k === "leave") {
+      this.dropPeer(c, sender.key);
+      // Joining, and the last one known in the call has left (the caller gave up): nobody to connect to.
+      const o = this.ongoing.get(conv.id);
+      if (this.call === c && c.status === "joining" && !c.peers.size && (!o || o.cid !== c.cid || !o.people.size)) this.end("hangup");
+    }
   }
 
   toggleMute() {
@@ -437,6 +497,7 @@ export class Calls {
   // Ringing: synthesised in the page (no sound files), in the style chosen in Settings.
   ring() {
     this.stopRing();
+    if (window.EchoCall) return; // the Android app rings with the phone's own ringtone (Ringer.java)
     try { navigator.vibrate?.([300, 200, 300, 200, 300]); } catch {}
     const tone = ringtone(this.client.prefs.ringtone);
     const play = () => { try { this.ac ||= new AudioContext(); this.ac.resume?.(); tone.play(this.ac, this.ac.currentTime + 0.05, this.ac.destination); } catch {} };

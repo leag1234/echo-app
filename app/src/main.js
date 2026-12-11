@@ -1930,6 +1930,18 @@ function callButtons(c) {
     h("button", { type: "button", class: "icon-btn call-btn", disabled: busy, "aria-label": t("call.videoCall"), title: t("call.videoCall"), onclick: () => calls.start(c.id, true) }, icon("video")),
   ];
 }
+// Android app: the call's state, so that it keeps Echo running during a call (and stops ringing its own
+// notification once the page rings); its notification's "Hang up" comes back here.
+let appCallState = "idle";
+function tellAppCall() {
+  if (!inApp || !window.EchoCall) return;
+  const c = calls?.call;
+  const s = !c ? "idle" : c.status === "incoming" ? "ringing" : "active";
+  if (s === appCallState) return;
+  appCallState = s;
+  try { window.EchoCall.state(s, !!c?.video); } catch {}
+}
+if (inApp) window.addEventListener("echo-call", (e) => { if (e.detail.type === "hangup") calls?.hangup(); });
 // The call screen lives in its own layer, outside the app's re-rendered tree: the video elements stay
 // put (a media element removed from the page stops playing).
 const callLayer = { root: null, remote: null, local: null, audio: null, ui: null, cid: null, timer: null };
@@ -3163,6 +3175,7 @@ async function enableUnifiedPush() {
     if (!vapid) { vapid = await newVapid(); await client.store.set("vapid", vapid); }
     let keys = await client.store.get("webpushKeys");
     if (!keys) { keys = await newWebPushKeys(); await client.store.set("webpushKeys", keys); }
+    try { window.EchoPush.keys?.(keys.priv.d, keys.auth, keys.p256dh); } catch {} // so that a call rings while Echo is closed
     const st = P.state();
     const pkg = ds.some((d) => d.pkg === st.pkg) ? st.pkg : ds[0].pkg;
     let endpoint = st.pkg === pkg && st.endpoint ? st.endpoint : null;
@@ -3378,7 +3391,7 @@ async function start() {
   client.t = t; // notices and chat lines from the protocol client, in the interface language
   client.onBook = onBookFromLink;
   client.onErase = onErase;
-  calls = new Calls(client, { onChange: () => { renderCall(); render(); }, onLine: (id, key, params) => client.addCallLine(id, key, params), t });
+  calls = new Calls(client, { onChange: () => { renderCall(); render(); tellAppCall(); }, onLine: (id, key, params) => client.addCallLine(id, key, params), t });
   if (globalThis.OC_TEST_RELAY || globalThis.OC_DEBUG_HOOK) window.__echo = { client, calls }; // tests and remote debugging only (set before the page loads)
   // Countdowns of ephemeral messages on the open conversation: refreshed every 5 s.
   setInterval(() => {

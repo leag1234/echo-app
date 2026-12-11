@@ -2740,7 +2740,7 @@ export class Client {
       const conv = this.convs.find((c) => c.id === convId);
       if (!conv || !["direct", "group"].includes(conv.kind) || conv.removed || conv.left || this.tor) return false;
       const msg = { t: "call", ...payload };
-      if ((payload.k === "offer" && !payload.to) || payload.k === "ring") { await this._sendControl(conv, msg, { ttl: 90 }); this.wakeOthers(conv); }
+      if ((payload.k === "offer" && !payload.to) || payload.k === "ring") { await this._sendControl(conv, msg, { ttl: 90 }); this.wakeOthers(conv, { call: true }); }
       else if (payload.k === "here" || payload.k === "join") await this._sendControl(conv, msg, { ttl: 60 }); // found by those who open Echo later
       else await this._sendControl(conv, msg, { kind: EPH_KIND });
       return true;
@@ -2761,7 +2761,7 @@ export class Client {
   // A content-free wake-up to the other devices of the conversation that gave a push address. Not in
   // strict conversations (online-only: the other side is open, and the push services must not learn
   // when they talk) nor in Tor mode. At most one wake-up per device every 30 s.
-  wakeOthers(conv) {
+  wakeOthers(conv, { call = false } = {}) {
     if (this.tor || conv.strict?.active || !conv.pushTargets) return;
     const members = new Set(Object.values(conv.memberByIndex || {}).map((m) => m.key));
     const mine = this.myKey(conv);
@@ -2769,9 +2769,9 @@ export class Client {
     for (const [key, target] of Object.entries(conv.pushTargets)) {
       if (key === mine || !members.has(key)) continue;
       const id = `${conv.id}:${key}`;
-      if (Date.now() - (this.lastWake.get(id) || 0) < (this.wakeGapMs ?? 30000)) continue;
+      if (!call && Date.now() - (this.lastWake.get(id) || 0) < (this.wakeGapMs ?? 30000)) continue; // a call always wakes
       this.lastWake.set(id, Date.now());
-      sendWake(target).then((ok) => this.onWake?.(ok, key), () => this.onWake?.(false, key));
+      sendWake(target, { call }).then((ok) => this.onWake?.(ok, key), () => this.onWake?.(false, key));
     }
   }
   // This device's push address (null: notifications off). Given to every conversation that does not

@@ -269,7 +269,11 @@ async function bootAndroid() {
       A.pushRegister(pkg, vapid);
     }),
     unregister: () => A.pushUnregister(),
+    keys: (d, auth, pub) => A.pushKeys(String(d), String(auth), String(pub)),
   };
+  // Calls (CallService.java): the page's call state, and "Hang up" from the call notification.
+  window.EchoCallEvent = (type) => window.dispatchEvent(new CustomEvent("echo-call", { detail: { type } }));
+  window.EchoCall = { state: (s, video) => A.callState(String(s), !!video) };
   window.OC_APP = "android";
   try {
     // The code hash, as the service worker computes it on the web: SHA-256 of manifest.json.

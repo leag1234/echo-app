@@ -47,14 +47,15 @@ async function vapidAuth(endpoint, priv, pub) {
 }
 
 // Wake one device. target = { e: endpoint, vp: VAPID public key, vk: VAPID private JWK, via: forwarder|null }.
-export async function sendWake(target, { ttl = 86400 } = {}) {
+// call: the Android app rings at once (only it can read this, encrypted to its keys; the same size either way).
+export async function sendWake(target, { ttl = 86400, call = false } = {}) {
   if (!validPushEndpoint(target?.e)) return false;
   const authorization = await vapidAuth(target.e, target.vk, target.vp);
   const host = new URL(target.e).hostname;
   if (UNIFIED_PUSH_HOSTS.includes(host)) {
-    // UnifiedPush takes no empty message: an encrypted "{}" (nothing in it either).
+    // UnifiedPush takes no empty message: an encrypted {"c":0}, or {"c":1} for a call (nothing else in it).
     if (!target.k || !target.a) return false;
-    const body = await encryptWebPush(te.encode("{}"), target.k, target.a);
+    const body = await encryptWebPush(te.encode(call ? '{"c":1}' : '{"c":0}'), target.k, target.a);
     const r = await fetch(target.e, {
       method: "POST", body, credentials: "omit", referrerPolicy: "no-referrer",
       headers: { Authorization: authorization, TTL: String(ttl), Urgency: "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream" },
