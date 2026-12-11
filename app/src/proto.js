@@ -1928,7 +1928,8 @@ export class Client {
   canBlob() { return (!this.tor || this.torProxied) && !this.blobsOff; }
   // An event whose content is too big for the relays: stored as a file, the event points to it.
   async bigEvent(params) {
-    if (params.content.length > INLINE_MAX && this.canBlob()) {
+    // Tor mode: one of the two onion relays (strfry, bitcoiner.social) refuses events over 64 KB.
+    if (params.content.length > (this.tor ? 60000 : INLINE_MAX) && this.canBlob()) {
       const meta = await encryptAndUpload(te.encode(params.content), { name: "event", mime: "application/octet-stream" });
       params = { ...params, content: BLOB_PREFIX + JSON.stringify(meta) };
     }

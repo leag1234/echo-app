@@ -1,1 +1,90 @@
-<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=app/"><title>Echo</title><a href="app/">Echo</a>
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elixir Echo: talk to anyone, privately</title>
+<meta name="description" content="Write to anyone in your contacts with just a phone number or an email address. They reply right away, even without the app. Post-quantum encryption, no account, no company in the middle.">
+<meta property="og:title" content="Elixir Echo: talk to anyone, privately">
+<meta property="og:description" content="Write to anyone with a phone number or an email. They reply without installing anything. Encrypted end to end, post-quantum.">
+<meta property="og:image" content="https://elixirecho.org/img/chat.png">
+<link rel="icon" href="/app/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="top"><div class="wrap row">
+  <a class="brand" href="#"><img src="/app/icon.svg" alt=""><span>Elixir Echo</span></a>
+  <nav><a href="#how">How it works</a><a href="https://github.com/leag1234/echo">Source code</a><a class="pill" href="/app/">Open Echo</a></nav>
+</div></header>
+
+<section class="hero"><div class="wrap hero-grid">
+  <div class="hero-text">
+    <p class="kicker">Encrypted messaging with anyone</p>
+    <h1>Talk to anyone.<br><em>Privately.</em></h1>
+    <p class="lead">Write to anyone in your contacts, with just their phone number or email address. They reply right away, even without the app. And everything is encrypted, post-quantum, with no company in the middle.</p>
+    <div class="cta">
+      <a class="button main" href="/app/">Open Echo</a>
+      <a class="button alt" href="/echo.apk" download>Get the Android app</a>
+    </div>
+    <p class="note">Free. Works in any browser, iPhone included. 100% open source.</p>
+  </div>
+  <div class="phones">
+    <img class="phone back" src="/img/list.png" alt="Echo's conversation list">
+    <img class="phone front" src="/img/chat.png" alt="A conversation in Echo">
+  </div>
+</div></section>
+
+<section class="anyone"><div class="wrap">
+  <h2>Everyone is already on Echo.<br>They just don't know it yet.</h2>
+  <div class="steps big">
+    <div class="step"><b>1</b><h3>Pick a contact</h3><p>Anyone in your phone's contacts. All you need is a phone number or an email address.</p></div>
+    <div class="step"><b>2</b><h3>Echo sends a link</h3><p>By text message or email, from your own phone. No sign-up on either side.</p></div>
+    <div class="step"><b>3</b><h3>They reply, encrypted</h3><p>They open the link and answer right away, in their browser. No app to install first. They can get it later if they like.</p></div>
+  </div>
+</div></section>
+
+<section class="features"><div class="wrap">
+  <h2>Everything a messenger should be.<br>Nothing it shouldn't.</h2>
+  <div class="grid">
+    <div class="card c1"><div class="ico">🛡️</div><h3>Post-quantum encryption</h3><p>Safe today, and against tomorrow's quantum computers. Built on MLS, the IETF standard for secure messaging, with NIST's new post-quantum algorithms.</p></div>
+    <div class="card c2"><div class="ico">👤</div><h3>No account. No number.</h3><p>Nothing to sign up for, nothing to give. Nobody can list who uses Echo, not even us.</p></div>
+    <div class="card c3"><div class="ico">🔐</div><h3>Nobody in the middle</h3><p>No central server to hack, shut down or subpoena. Relays only carry sealed envelopes, and your keys never leave your devices. Compare a safety code to be sure nobody slipped in.</p></div>
+    <div class="card c4"><div class="ico">🌍</div><h3>Works with everyone</h3><p>Android, iPhone, computer: any phone or browser. No app store, no account, no "join me on…" first.</p></div>
+    <div class="card c5"><div class="ico">📞</div><h3>Calls, groups, photos</h3><p>Audio and video calls straight from phone to phone, groups, photos, files and voice messages. All end-to-end encrypted.</p></div>
+    <div class="card c6"><div class="ico">🧅</div><h3>Tor, built in</h3><p>On Android, one switch hides your IP address too. No extra app to install.</p></div>
+  </div>
+</div></section>
+
+<section class="how" id="how"><div class="wrap">
+  <h2>How it works</h2>
+  <div class="steps">
+    <div class="step"><b>1</b><p>Your phone <strong>seals</strong> the message with a key only your friend's phone has.</p></div>
+    <div class="step"><b>2</b><p>The sealed envelope travels through <strong>public relays</strong>, run by many different people. They can't open it, and don't know who you are.</p></div>
+    <div class="step"><b>3</b><p>Only your friend's phone <strong>opens</strong> it. No copy anywhere else, no company that can read it.</p></div>
+  </div>
+  <img class="schema" src="/img/echo-schema.svg" alt="Without end-to-end encryption, every machine on the way can read your message. With Echo, none of them can.">
+</div></section>
+
+<section class="compare"><div class="wrap">
+  <h2>Echo vs. the usual suspects</h2>
+  <div class="table"><table>
+    <thead><tr><th></th><th class="echo">Echo</th><th>Signal</th><th>WhatsApp</th><th>Telegram</th></tr></thead>
+    <tbody>
+      <tr><td>Encrypted end to end, always</td><td class="echo">✓</td><td>✓</td><td>✓</td><td class="no">✗</td></tr>
+      <tr><td>Post-quantum</td><td class="echo">✓</td><td>✓</td><td class="no">testing</td><td class="no">✗</td></tr>
+      <tr><td>No phone number</td><td class="echo">✓</td><td class="no">✗</td><td class="no">✗</td><td class="no">✗</td></tr>
+      <tr><td>No central server</td><td class="echo">✓</td><td class="no">✗</td><td class="no">✗</td><td class="no">✗</td></tr>
+      <tr><td>Write to anyone, even without the app</td><td class="echo">✓</td><td class="no">✗</td><td class="no">✗</td><td class="no">✗</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">We also like Element, Threema, Olvid and Wire: other good choices, most of them European.</p>
+</div></section>
+
+<section class="open"><div class="wrap">
+  <h2>100% open source</h2>
+  <p>Every line of Echo is public: read it, check it, build it yourself. Echo is in beta, so try it with your friends and tell us what you think.</p>
+  <div class="cta"><a class="button main" href="/app/">Start now</a><a class="button alt" href="https://github.com/leag1234/echo">Source code on GitHub</a></div>
+</div></section>
+
+<footer><div class="wrap">
+  <p><strong>Elixir Echo</strong>, a personal project by <a href="https://gaelduval.com">Gaël Duval</a>.</p>
+  <p class="small">No cookies, no trackers, nothing loaded from other sites.</p>
+</div></footer>
+</body></html>

@@ -33,7 +33,7 @@
 "src/main.js": "UCrW/tOQp59RlMnUEVrQh5CuU1ulC8OLKGKgYNhzh3M=",
 "src/media.js": "OygKiPM228NbFT4Lxb4u2A/gby9nCv68MeqPskg/Tbo=",
 "src/nostr.js": "5IbB1JtKMfRVqTrr5SODZOtK9JnYYGQBPaJntR/yiwI=",
-"src/proto.js": "aWmP1+7K1LEDEVhO1xx8lZxigX+kxbrYYdPMtBFovWA=",
+"src/proto.js": "g0w7GGw5zQX7vq9tPcvzloOSS4bjNnQibowUN3u4Va0=",
 "src/push.js": "QehPci/zJ8WPdr7WYSICKOpidAIkMUPmuP16yfFZStc=",
 "src/scan.js": "EKs16sX48mygXknc5Y50tdLQq+pALFhqnEBDtq03do0=",
 "src/store.js": "iPkZ1iLxNNOw4zfbGXO6Wiu1Y6j9X4CxlASpVvEbbvg=",
@@ -299,5 +299,5 @@
 "vendor/ts-mls/src/welcome.js": "R7vOJQBlwkaVqE1Hf4TsICgV0ZVOiwZy0DT1xyex27U=",
 "vendor/ts-mls/src/wireformat.js": "7y2AYYw0E8Iic+BdUuX3AHwbXwWU+GUHydVkHis67I0="
 },
-"seq": 1796999134
+"seq": 1797004477
 }

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 820" font-family="Inter, Helvetica, Arial, sans-serif">
+<rect width="1100" height="820" fill="#f7f6f1"/>
+<text x="550.0" y="54" text-anchor="middle" font-size="34" font-weight="800" fill="#1f2a37">Who can read your messages on the way?</text>
+<rect x="24" y="84" width="1052" height="330" rx="22" fill="#fdecea"/>
+<text x="54" y="124" font-size="22" font-weight="700" fill="#922b21">Without end-to-end encryption <tspan font-weight="400" font-size="17" fill="#1f2a37">(text messages, most email, Telegram groups…)</tspan></text>
+<rect x="54" y="154" width="96" height="150" rx="16" fill="#fff" stroke="#1f2a37" stroke-width="3"/><rect x="64" y="172" width="76" height="102" rx="6" fill="#d6dbe1"/><circle cx="102" cy="288" r="5" fill="#1f2a37"/><text x="102" y="332" text-anchor="middle" font-size="19" font-weight="700" fill="#1f2a37">You</text>
+<rect x="950" y="154" width="96" height="150" rx="16" fill="#fff" stroke="#1f2a37" stroke-width="3"/><rect x="960" y="172" width="76" height="102" rx="6" fill="#d6dbe1"/><circle cx="998" cy="288" r="5" fill="#1f2a37"/><text x="998" y="332" text-anchor="middle" font-size="19" font-weight="700" fill="#1f2a37">Your contact</text>
+<rect x="180" y="146" width="740" height="170" rx="26" fill="#fff" fill-opacity="0.6" stroke="#1f2a37" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="550" y="172" text-anchor="middle" font-size="17" font-weight="700" fill="#1f2a37">The Internet</text>
+<line x1="150" y1="234" x2="950" y2="234" stroke="#1f2a37" stroke-width="3"/>
+<polygon points="948,234 934,226 934,242" fill="#1f2a37"/>
+<circle cx="250" cy="234" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="250" cy="234" r="9" fill="#1f2a37"/><text x="250" y="282" text-anchor="middle" font-size="15" fill="#1f2a37">Wi-Fi</text>
+<path d="M232,188 Q250,173 268,188 Q250,203 232,188 Z" fill="#fff" stroke="#c0392b" stroke-width="2.5"/><circle cx="250" cy="188" r="5.5" fill="#c0392b"/>
+<circle cx="400" cy="234" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="400" cy="234" r="9" fill="#1f2a37"/><text x="400" y="282" text-anchor="middle" font-size="15" fill="#1f2a37">Operator</text>
+<path d="M382,188 Q400,173 418,188 Q400,203 382,188 Z" fill="#fff" stroke="#c0392b" stroke-width="2.5"/><circle cx="400" cy="188" r="5.5" fill="#c0392b"/>
+<circle cx="550" cy="234" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="550" cy="234" r="9" fill="#1f2a37"/><text x="550" y="282" text-anchor="middle" font-size="15" fill="#1f2a37">Routers</text>
+<path d="M532,188 Q550,173 568,188 Q550,203 532,188 Z" fill="#fff" stroke="#c0392b" stroke-width="2.5"/><circle cx="550" cy="188" r="5.5" fill="#c0392b"/>
+<circle cx="700" cy="234" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="700" cy="234" r="9" fill="#1f2a37"/><text x="700" y="282" text-anchor="middle" font-size="15" fill="#1f2a37">Servers</text>
+<path d="M682,188 Q700,173 718,188 Q700,203 682,188 Z" fill="#fff" stroke="#c0392b" stroke-width="2.5"/><circle cx="700" cy="188" r="5.5" fill="#c0392b"/>
+<circle cx="850" cy="234" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="850" cy="234" r="9" fill="#1f2a37"/><text x="850" y="282" text-anchor="middle" font-size="15" fill="#1f2a37">Other countries</text>
+<path d="M832,188 Q850,173 868,188 Q850,203 832,188 Z" fill="#fff" stroke="#c0392b" stroke-width="2.5"/><circle cx="850" cy="188" r="5.5" fill="#c0392b"/>
+<rect x="448" y="213" width="54" height="42" rx="4" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><line x1="457" y1="226" x2="493" y2="226" stroke="#1f2a37" stroke-width="2"/><line x1="457" y1="235" x2="493" y2="235" stroke="#1f2a37" stroke-width="2"/><line x1="457" y1="244" x2="481" y2="244" stroke="#1f2a37" stroke-width="2"/>
+<text x="550" y="356" text-anchor="middle" font-size="18" fill="#1f2a37">Your message crosses many machines you do not control.</text>
+<text x="550" y="382" text-anchor="middle" font-size="18" font-weight="700" fill="#922b21">Any of them can read it, copy it or keep it.</text>
+<rect x="24" y="434" width="1052" height="330" rx="22" fill="#e9f5ee"/>
+<text x="54" y="474" font-size="22" font-weight="700" fill="#1e8449">With Echo <tspan font-weight="400" font-size="17" fill="#1f2a37">(sealed from your phone to your contact&#x27;s)</tspan></text>
+<rect x="54" y="504" width="96" height="150" rx="16" fill="#fff" stroke="#1f2a37" stroke-width="3"/><rect x="64" y="522" width="76" height="102" rx="6" fill="#cfe8d8"/><circle cx="102" cy="638" r="5" fill="#1f2a37"/><text x="102" y="682" text-anchor="middle" font-size="19" font-weight="700" fill="#1f2a37">You</text>
+<rect x="950" y="504" width="96" height="150" rx="16" fill="#fff" stroke="#1f2a37" stroke-width="3"/><rect x="960" y="522" width="76" height="102" rx="6" fill="#cfe8d8"/><circle cx="998" cy="638" r="5" fill="#1f2a37"/><text x="998" y="682" text-anchor="middle" font-size="19" font-weight="700" fill="#1f2a37">Your contact</text>
+<rect x="180" y="496" width="740" height="170" rx="26" fill="#fff" fill-opacity="0.6" stroke="#1f2a37" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="550" y="522" text-anchor="middle" font-size="17" font-weight="700" fill="#1f2a37">The Internet</text>
+<line x1="150" y1="584" x2="950" y2="584" stroke="#1f2a37" stroke-width="3"/>
+<polygon points="948,584 934,576 934,592" fill="#1f2a37"/>
+<circle cx="250" cy="584" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="250" cy="584" r="9" fill="#1f2a37"/><text x="250" y="632" text-anchor="middle" font-size="15" fill="#1f2a37">Wi-Fi</text>
+<path d="M232,538 Q250,523 268,538 Q250,553 232,538 Z" fill="#fff" stroke="#9aa5b1" stroke-width="2.5"/><circle cx="250" cy="538" r="5.5" fill="#9aa5b1"/><line x1="230" y1="550" x2="270" y2="526" stroke="#1e8449" stroke-width="3"/>
+<circle cx="400" cy="584" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="400" cy="584" r="9" fill="#1f2a37"/><text x="400" y="632" text-anchor="middle" font-size="15" fill="#1f2a37">Operator</text>
+<path d="M382,538 Q400,523 418,538 Q400,553 382,538 Z" fill="#fff" stroke="#9aa5b1" stroke-width="2.5"/><circle cx="400" cy="538" r="5.5" fill="#9aa5b1"/><line x1="380" y1="550" x2="420" y2="526" stroke="#1e8449" stroke-width="3"/>
+<circle cx="550" cy="584" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="550" cy="584" r="9" fill="#1f2a37"/><text x="550" y="632" text-anchor="middle" font-size="15" fill="#1f2a37">Routers</text>
+<path d="M532,538 Q550,523 568,538 Q550,553 532,538 Z" fill="#fff" stroke="#9aa5b1" stroke-width="2.5"/><circle cx="550" cy="538" r="5.5" fill="#9aa5b1"/><line x1="530" y1="550" x2="570" y2="526" stroke="#1e8449" stroke-width="3"/>
+<circle cx="700" cy="584" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="700" cy="584" r="9" fill="#1f2a37"/><text x="700" y="632" text-anchor="middle" font-size="15" fill="#1f2a37">Servers</text>
+<path d="M682,538 Q700,523 718,538 Q700,553 682,538 Z" fill="#fff" stroke="#9aa5b1" stroke-width="2.5"/><circle cx="700" cy="538" r="5.5" fill="#9aa5b1"/><line x1="680" y1="550" x2="720" y2="526" stroke="#1e8449" stroke-width="3"/>
+<circle cx="850" cy="584" r="26" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><circle cx="850" cy="584" r="9" fill="#1f2a37"/><text x="850" y="632" text-anchor="middle" font-size="15" fill="#1f2a37">Other countries</text>
+<path d="M832,538 Q850,523 868,538 Q850,553 832,538 Z" fill="#fff" stroke="#9aa5b1" stroke-width="2.5"/><circle cx="850" cy="538" r="5.5" fill="#9aa5b1"/><line x1="830" y1="550" x2="870" y2="526" stroke="#1e8449" stroke-width="3"/>
+<rect x="446" y="564" width="58" height="40" rx="4" fill="#fff" stroke="#1f2a37" stroke-width="2.5"/><polyline points="446,564 475,584 504,564" fill="none" stroke="#1f2a37" stroke-width="2.5"/><circle cx="475" cy="584" r="7" fill="#c0392b"/>
+<path d="M93,552 v-9 a9,9 0 0 1 18,0 v9" fill="none" stroke="#1e8449" stroke-width="4"/><rect x="88" y="552" width="28" height="22" rx="4" fill="#1e8449"/>
+<text x="102" y="597" text-anchor="middle" font-size="15" font-weight="700" fill="#1e8449">seals</text>
+<path d="M989,552 v-9 a9,9 0 0 1 18,0 v-3" fill="none" stroke="#1e8449" stroke-width="4"/><rect x="984" y="552" width="28" height="22" rx="4" fill="#1e8449"/>
+<text x="998" y="597" text-anchor="middle" font-size="15" font-weight="700" fill="#1e8449">opens</text>
+<text x="550" y="706" text-anchor="middle" font-size="18" fill="#1f2a37">Same path, same machines, but they only carry a sealed envelope.</text>
+<text x="550" y="732" text-anchor="middle" font-size="18" font-weight="700" fill="#1e8449">None of them can open it. Only your two phones hold the keys.</text>
+<text x="550.0" y="798" text-anchor="middle" font-size="18" font-weight="700" fill="#1f2a37">No account, no phone number, no central server. Encryption resistant to future quantum computers.</text>
+</svg>
