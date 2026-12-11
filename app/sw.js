@@ -75,15 +75,19 @@ self.addEventListener("message", (e) => {
   // Only the app page itself may approve a version (not another same-origin page).
   const from = e.source?.url ? new URL(e.source.url) : null;
   const scope = new URL(self.registration.scope);
-  if (!from || from.origin !== scope.origin || from.pathname.slice(scope.pathname.length).startsWith("dev/")) return;
+  if (!from || from.origin !== scope.origin || !from.pathname.startsWith(scope.pathname) || from.pathname.slice(scope.pathname.length).startsWith("dev/")) return;
   if (e.data?.type === "notify-text" && typeof e.data.text === "string") {
     caches.open(PIN).then((c) => c.put("notify-text", new Response(e.data.text.slice(0, 60))));
     return;
   }
   if (e.data?.type === "status") loadManifest(e.data.pin).then(reply, (err) => reply({ ok: false, error: String(err) }));
   if (e.data?.type === "accept") {
-    fetch("manifest.json", { cache: "no-store" }).then((r) => r.json()).then((m) => setPin(e.data.hash, Number.isFinite(m.seq) ? m.seq : 0))
-      .then(() => loadManifest()).then(reply);
+    // The seq of the very manifest approved (the one whose hash this is), else none.
+    fetch("manifest.json", { cache: "no-store" }).then((r) => r.arrayBuffer()).then(async (buf) => {
+      const m = JSON.parse(new TextDecoder().decode(buf));
+      const same = hexOf(await digest(buf)) === e.data.hash;
+      return setPin(e.data.hash, same && Number.isFinite(m.seq) ? m.seq : 0);
+    }).then(() => loadManifest()).then(reply);
   }
 });
 

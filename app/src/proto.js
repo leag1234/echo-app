@@ -121,6 +121,7 @@ function b64(u8) {
 }
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, "0")).join("");
+const unhexBytes = (s) => Uint8Array.from(s.match(/../g) || [], (b) => parseInt(b, 16));
 const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
 const sha256 = async (u8) => new Uint8Array(await crypto.subtle.digest("SHA-256", u8));
 const newId = () => hex(rand(8));
@@ -187,7 +188,7 @@ export function decodeLinkOffer(raw) {
   let o;
   try { o = JSON.parse(td.decode(b64u.dec(raw))); } catch { throw new Error(tr("error.linkUnreadable")); }
   if (!o || o.v !== 1 || !B64U16.test(o.s) || typeof o.k !== "string" || !/^[A-Za-z0-9_-]{87}$/.test(o.k)) throw new Error(tr("error.linkInvalid"));
-  return { v: 1, s: o.s, k: o.k, d: str(o.d, 30) || tr("default.otherDevice") };
+  return { v: 1, s: o.s, k: o.k, d: nameStr(o.d, 30) || tr("default.otherDevice") };
 }
 async function ecdhKeys() {
   const k = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
@@ -207,6 +208,10 @@ async function linkCode(key) {
 // --- validation of everything that comes from peers (links, sealed rendezvous, MLS payloads) ------
 // Peers and relays are untrusted: wrong types must never reach the state or the screen.
 const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
+// Names (people, devices, groups, files): no control characters, no invisible direction marks (a file
+// "invoice\u202Efdp.exe" would show as "invoiceexe.pdf"), no line breaks to fake a line of the app.
+const INVISIBLE = /[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g;
+const nameStr = (v, max) => { const x = str(v, max * 2)?.replace(INVISIBLE, "").trim().slice(0, max); return x || null; };
 const DEFAULT_HOSTS = DEFAULT_RELAYS.map(hostOf);
 const ONION_HOSTS = ONION_RELAYS.map(hostOf);
 // Order = bits of the one-byte relay mask in links: append only (8 at most). The relays added later come
@@ -219,7 +224,7 @@ export function validateInvite(inv) {
   // Only the relays this client knows: a link cannot add an attacker's relay that would then
   // see every subscription tag of this device.
   const r = inv.r.filter((h) => KNOWN_HOSTS.includes(h));
-  return { v: inv.v, n: str(inv.n, 40) || "?", s: inv.s, f: inv.f, r: r.length ? r : DEFAULT_HOSTS, ...(inv.bot === true ? { bot: true } : {}), ...(inv.v === 2 ? { pq: true } : {}) };
+  return { v: inv.v, n: nameStr(inv.n, 40) || "?", s: inv.s, f: inv.f, r: r.length ? r : DEFAULT_HOSTS, ...(inv.bot === true ? { bot: true } : {}), ...(inv.v === 2 ? { pq: true } : {}) };
 }
 const MIMES = ["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "video/webm", "video/quicktime",
   "audio/mpeg", "audio/ogg", "audio/mp4", "audio/webm", "audio/aac", "application/pdf", "text/plain"];
@@ -231,7 +236,7 @@ function cleanFile(f) {
     // Only known file servers: no tracking or attacker URL is ever fetched.
     urls: Array.isArray(f.urls) ? f.urls.filter((u) => typeof u === "string" && BLOSSOM_SERVERS.some((s) => u.startsWith(`${s}/`))).slice(0, 4) : [],
     size: num(f.size, MAX_FILE_BYTES) ?? 0,
-    name: (str(f.name, 120) || tr("default.file")).replace(/[\\/\0]/g, "_"),
+    name: (nameStr(f.name, 120) || tr("default.file")).replace(/[\\/\0]/g, "_"),
     mime: MIMES.includes(f.mime) ? f.mime : "application/octet-stream",
     w: num(f.w, 10000), h: num(f.h, 10000), dur: num(f.dur, 3600), voice: f.voice === true || undefined,
     thumb: typeof f.thumb === "string" && f.thumb.length < 60000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(f.thumb) ? f.thumb : undefined,
@@ -314,6 +319,45 @@ const tombstone = (x) => {
   for (const k of ["text", "file", "buttons", "poll", "loc", "reactions", "re", "mn", "edited", "mentionsMe", "pressed", "eph", "progress", "error"]) delete x[k];
   x.deleted = true;
 };
+// A message of the history our other device sends when linking: only the fields this app knows, each
+// checked (the rest of the code trusts what is stored).
+function cleanArchived(m) {
+  const fin = Number.isFinite;
+  const o = { id: m.id.slice(0, 80), ts: m.ts };
+  if (typeof m.uid === "string" && /^[0-9a-f?]{1,64}:[0-9a-f]{1,32}$/.test(m.uid)) o.uid = m.uid;
+  o.from = m.from === "me" ? "me" : "peer";
+  for (const k of ["sender", "device"]) if (typeof m[k] === "string") o[k] = m[k].slice(0, 60);
+  for (const k of ["receivedAt", "at"]) if (fin(m[k])) o[k] = m[k];
+  if (typeof m.text === "string") o.text = m.text.slice(0, 10000);
+  const file = m.file ? cleanFile(m.file) : null; if (file) o.file = file;
+  const re = cleanRef(m.re); if (re) o.re = re;
+  const mn = cleanMentions(m.mn); if (mn) o.mn = mn;
+  const buttons = cleanButtons(m.buttons); if (buttons.length) o.buttons = buttons;
+  if (typeof m.pressed === "string") o.pressed = m.pressed.slice(0, 64);
+  if (m.poll && typeof m.poll === "object") {
+    const q = str(m.poll.q, 300), opts = Array.isArray(m.poll.opts) ? m.poll.opts.slice(0, 10).map((x) => str(x, 80)).filter(Boolean) : [];
+    const votes = {};
+    if (m.poll.votes && typeof m.poll.votes === "object") for (const [who, c] of Object.entries(m.poll.votes).slice(0, 1000)) {
+      if (/^[0-9a-f]{16}$/.test(who) && Array.isArray(c)) votes[who] = c.filter((i) => Number.isInteger(i) && i >= 0 && i < opts.length).slice(0, 10);
+    }
+    if (q && opts.length >= 2) o.poll = { q, opts, multi: m.poll.multi === true, closed: m.poll.closed === true, votes };
+  }
+  if (m.loc && typeof m.loc === "object" && fin(m.loc.lat) && fin(m.loc.lon) && Math.abs(m.loc.lat) <= 90 && Math.abs(m.loc.lon) <= 180) {
+    o.loc = { lat: m.loc.lat, lon: m.loc.lon, acc: fin(m.loc.acc) ? m.loc.acc : undefined, until: fin(m.loc.until) ? m.loc.until : undefined };
+  }
+  if (m.reactions && typeof m.reactions === "object") {
+    const r = {};
+    for (const e of REACTIONS) if (Array.isArray(m.reactions[e])) { const who = m.reactions[e].filter((p) => typeof p === "string" && /^[0-9a-f]{16}$/.test(p)).slice(0, 1000); if (who.length) r[e] = who; }
+    if (Object.keys(r).length) o.reactions = r;
+  }
+  if (m.eph && fin(m.eph.ttl) && fin(m.eph.at)) o.eph = { ttl: m.eph.ttl, at: m.eph.at, ...(fin(m.eph.seen) ? { seen: m.eph.seen } : {}) };
+  for (const k of ["edited", "deleted", "mentionsMe", "bot", "moment"]) if (m[k] === true) o[k] = true;
+  if (["sent", "failed", "other-device", "undelivered", "queued", "link"].includes(m.status)) o.status = m.status;
+  if (m.delivery === "d" || m.delivery === "r") o.delivery = m.delivery;
+  if (m.via === "link") o.via = "link";
+  if (typeof m.vk === "string" && /^[0-9a-f]{16}$/.test(m.vk)) o.vk = m.vk;
+  return o;
+}
 function cleanPayload(m, now) {
   const r = cleanPayloadOf(m, now);
   if (r && CONTENT_TYPES.includes(r.t) && EPHEMERAL_TTLS.includes(m.x)) r.x = m.x;
@@ -324,7 +368,7 @@ function cleanPayloadOf(m, now) {
   // Timestamps are the sender's claim: never in the future, never before the conversation could exist.
   const ts = Number.isFinite(m.ts) && m.ts <= now + 300000 && m.ts > 1.7e12 ? m.ts : now;
   if (m.t === "group-invite") {
-    try { return { id: m.id, ts, t: m.t, inv: validateInvite(m.inv), g: str(m.g, 60) || tr("default.group") }; } catch { return null; }
+    try { return { id: m.id, ts, t: m.t, inv: validateInvite(m.inv), g: nameStr(m.g, 60) || tr("default.group") }; } catch { return null; }
   }
   if (m.t === "file") {
     const file = cleanFile(m.file);
@@ -465,7 +509,7 @@ function safetyCode(state) {
 
 // Display name carried in the member's MLS credential (authenticated by the group, chosen by the member).
 function leafName(leaf) {
-  return str(credentialOf(leaf).n, 40) || "?";
+  return nameStr(credentialOf(leaf).n, 40) || "?";
 }
 // Leaves with their index and person. A device shows its owner's name, never one of its own choosing.
 // Names are chosen by each person, so duplicates get a key suffix.
@@ -477,7 +521,7 @@ function memberList(state) {
   const list = leaves.map(({ index, leaf }) => {
     const key = hex(leaf.signaturePublicKey), person = personOf(state, leaf, all);
     const owner = credentialOf(byKey.get(person));
-    return { index, key, person, dev: person !== key ? str(credentialOf(leaf).dv, 30) || tr("default.device") : null, name: leafName(byKey.get(person)), avatar: cleanAvatar(owner.a), bot: cleanBotInfo(owner.b),
+    return { index, key, person, dev: person !== key ? nameStr(credentialOf(leaf).dv, 30) || tr("default.device") : null, name: leafName(byKey.get(person)), avatar: cleanAvatar(owner.a), bot: cleanBotInfo(owner.b),
       fpr: owner.b ? b64u.enc(sha256sync(byKey.get(person).signaturePublicKey).slice(0, 16)) : undefined };
   });
   const names = new Map();
@@ -683,7 +727,7 @@ export class Client {
     conv.keysRefreshed = Date.now();
     await this.save(); // never publish a commit we could lose locally
     await this.pool.publish(evt);
-    if (used.length && res.welcome) await this.publishRequestWelcomes(conv, used, res.welcome, ctl);
+    if (used.length && res.welcome) await this.publishRequestWelcomes(conv, used, res.welcome, ctl, before);
     return res;
   }
 
@@ -727,16 +771,20 @@ export class Client {
   }
 
   // One Welcome covers everybody added by the commit: on the control tag for key renewals (sealed
-  // with the previous epoch's control secret), on the new device's own tag for linked devices.
-  async publishRequestWelcomes(conv, used, welcome, ctl) {
+  // with the previous epoch's control secret), on the new device's own tag for linked devices. Signed by
+  // the creator: every member knows the control secret (and sees the requests), and a Welcome's own
+  // signature may come from any member, so one of them could otherwise lead the requester into a copy of
+  // the group of their own.
+  async publishRequestWelcomes(conv, used, welcome, ctl, state) {
     const w = b64(encode(mlsMessageEncoder, welcome));
+    const sig = await this.signLabeled(this.csOf(state).impl, state.signaturePrivateKey, "request-welcome", `${hex(state.groupContext.groupId)}|${hex(await sha256(unb64(w)))}`);
     if (used.some((r) => r.type === "rekey")) {
-      const out = await this.bigEvent({ tags: [["h", this.ctlTag(conv)]], content: await seal(ctl, "rekey-welcome", { w }) });
+      const out = await this.bigEvent({ tags: [["h", this.ctlTag(conv)]], content: await seal(ctl, "rekey-welcome", { w, sig }) });
       this.seen.add(out.id);
       await this.pool.publish(out);
     }
     for (const r of used.filter((r) => r.type === "device-add")) {
-      const out = await this.bigEvent({ tags: [["h", r.wt]], content: await seal(unb64(r.wk), "device-welcome", { w }) });
+      const out = await this.bigEvent({ tags: [["h", r.wt]], content: await seal(unb64(r.wk), "device-welcome", { w, sig }) });
       this.seen.add(out.id);
       await this.pool.publish(out);
     }
@@ -829,7 +877,10 @@ export class Client {
     let body;
     try { body = await unseal(await this.ctlSecret(state), conv.myIndex === 0 ? "rekey" : "rekey-welcome", evt.content); } catch { return; }
     if (conv.myIndex === 0) return this.onRequest(conv, state, body);
-    if (!conv.rekeys?.length || !body.w) return;
+    if (!conv.rekeys?.length || typeof body.w !== "string" || typeof body.sig !== "string") return;
+    // From the creator only (see publishRequestWelcomes).
+    const creatorKey = getGroupMembers(state)[0].signaturePublicKey;
+    if (!(await this.verifyLabeled(this.csOf(state).impl, creatorKey, "request-welcome", `${hex(state.groupContext.groupId)}|${hex(await sha256(unb64(body.w)))}`, body.sig))) return;
     const msg = decode(mlsMessageDecoder, unb64(body.w));
     if (msg?.wireformat !== wireformats.mls_welcome) return;
     let next;
@@ -944,6 +995,11 @@ export class Client {
       const link = this.links.find((l) => l.id === linkId && l.key);
       if (!link || link.confirmed) return;
       link.confirmed = true;
+      if (!this.me && link.peerName) await this.setName(link.peerName); // a new device takes the same name
+      // What the other device sent meanwhile, held until now.
+      const held = link.held || [];
+      link.held = [];
+      for (const body of held) await this.onLinkBody(link, body);
       await this.save();
       await this.shareConvs(link, this.convs);
       await this.save();
@@ -951,11 +1007,13 @@ export class Client {
   }
 
   // New device: returns the fragment to show as a QR code.
-  async startLink(label) {
+  // sameDevice: the app asking the browser of the same phone (the offer goes there in an intent, never
+  // shown): no code to compare, what comes back is taken at once.
+  async startLink(label, { sameDevice = false } = {}) {
     return this.enqueue(async () => {
       const s = rand(16);
       const { pub, priv } = await ecdhKeys();
-      const link = { id: hex(rand(6)), role: "new", created: Date.now(), status: "waiting", myLabel: str(label, 30) || this.t("default.device"), label: null, s, priv, shared: [], pending: [], welcomes: [], buffer: [], devices: {} };
+      const link = { id: hex(rand(6)), role: "new", created: Date.now(), status: "waiting", myLabel: str(label, 30) || this.t("default.device"), label: null, s, priv, shared: [], pending: [], welcomes: [], buffer: [], devices: {}, ...(sameDevice ? { sameDevice: true } : {}) };
       await this.linkTags(link);
       this.links.push(link);
       await this.save();
@@ -1095,9 +1153,9 @@ export class Client {
       if (body?.t !== "hello") return;
       await this.linkKeys(link, key);
       link.priv = null;
-      link.label = str(body.d, 30) || this.t("default.otherDevice");
-      link.peerName = str(body.n, 40) || "?";
-      if (!this.me) await this.setName(link.peerName); // a new device takes the same name
+      link.label = nameStr(body.d, 30) || this.t("default.otherDevice");
+      link.peerName = nameStr(body.n, 40) || "?";
+      if (!this.me && link.sameDevice) await this.setName(link.peerName); // a new device takes the same name (else once confirmed)
       const buffered = link.buffer || [];
       link.buffer = [];
       for (const content of buffered) await this.onLinkEvent(link, link.tagIn, { content });
@@ -1106,6 +1164,17 @@ export class Client {
     }
     let body;
     try { body = await unseal(link.key, "link", env.b); } catch { return; }
+    // New device: what comes from the other side is opened only once the person has seen the same code on
+    // both screens (someone who saw the QR code may have answered first, and would plant conversations or
+    // contacts). Not for the move from this phone's browser to the app: no QR code, nothing to compare.
+    if (link.role === "new" && !link.confirmed && !link.sameDevice && ["share", "book", "joins", "handoff-done"].includes(body?.t)) {
+      link.held = [...(link.held || []), body].slice(-200);
+      await this.save();
+      return;
+    }
+    await this.onLinkBody(link, body);
+  }
+  async onLinkBody(link, body) {
     if (body?.t === "share") { await this.onLinkShare(link, body); link.gotShares = (link.gotShares || 0) + 1; }
     if (body?.t === "book") await this.onLinkBook(link, body);
     if (body?.t === "unlinked") await this.onBook?.(null, link); // the other device unlinked this one: its contacts go
@@ -1158,10 +1227,10 @@ export class Client {
       if (typeof e.kp !== "string" || typeof e.priv !== "string" || link.pending.some((x) => x.groupId === e.groupId)) continue;
       if (this.convs.some((c) => c.tag === e.tag)) continue; // already here
       const messages = (Array.isArray(e.messages) ? e.messages : []).filter((m) => m && typeof m === "object" && typeof m.id === "string" && Number.isFinite(m.ts))
-        .map((m) => ({ ...m, text: typeof m.text === "string" ? m.text : undefined, file: m.file ? cleanFile(m.file) || undefined : undefined, inv: undefined, kind: ["system", "group-invite"].includes(m.kind) ? "system" : undefined, ...cleanSysKey(m) }))
+        .map((m) => ({ ...cleanArchived(m), kind: ["system", "group-invite"].includes(m.kind) ? "system" : undefined, ...cleanSysKey(m) }))
         .map((m) => (m.kind === "system" && typeof m.text !== "string" && !m.key ? { ...m, key: "system.groupInviteArchived", params: {}, text: this.t("system.groupInviteArchived") } : m));
       link.pending.push({
-        groupId: e.groupId, creator: e.creator, kind: e.kind, name: str(e.name, 60), tag: e.tag, peerName: str(e.peerName, 40), label: str(e.label, 60),
+        groupId: e.groupId, creator: e.creator, kind: e.kind, name: nameStr(e.name, 60), tag: e.tag, peerName: nameStr(e.peerName, 40), label: nameStr(e.label, 60),
         contact: null, relays: hosts(e.relays).length ? hosts(e.relays) : this.relaysNow(), role: e.role === "creator" ? "member" : str(e.role, 10),
         verified: e.verified === true, code: str(e.code, 40), messages, kp: e.kp, priv: e.priv, at: Date.now(),
       });
@@ -1182,11 +1251,14 @@ export class Client {
     try { body = await unseal(unb64(link.wkIn), "device-welcome", content); } catch { return true; }
     let msg;
     try { msg = decode(mlsMessageDecoder, unb64(body.w)); } catch { return true; }
-    if (msg?.wireformat !== wireformats.mls_welcome) return true;
+    if (msg?.wireformat !== wireformats.mls_welcome || typeof body.sig !== "string") return true;
+    const wHash = hex(await sha256(unb64(body.w)));
     for (const p of link.pending) {
       let state;
       try {
         const keyPackage = decode(keyPackageDecoder, unb64(p.kp));
+        // Signed by the creator our device named (see publishRequestWelcomes).
+        if (!(await this.verifyLabeled(this.csOf(keyPackage).impl, unhexBytes(p.creator), "request-welcome", `${p.groupId}|${wHash}`, body.sig))) continue;
         state = await joinGroup({ context: this.csOf(keyPackage).ctx, welcome: msg.welcome, keyPackage, privateKeys: decode(privateKeyPackageDecoder, unb64(p.priv)) });
       } catch { continue; }
       link.pending = link.pending.filter((x) => x !== p);
@@ -1727,20 +1799,27 @@ export class Client {
     if (!evt.content.startsWith(BLOB_PREFIX)) return evt;
     let meta;
     try { meta = cleanFile({ ...JSON.parse(evt.content.slice(BLOB_PREFIX.length)), name: "event", mime: "application/octet-stream" }); } catch { return null; }
-    if (!meta || meta.size > 8 * 1048576 || this.tor) return null;
+    if (!meta || meta.size > 4 * 1048576 || this.tor) return null; // a big commit or Welcome: well under 4 MB
+    // A relay can send any number of these (each a download): at most 30 in 10 minutes; the others come
+    // again later (not marked as seen).
+    const now = Date.now();
+    this.blobFetches = (this.blobFetches || []).filter((t) => now - t < 600000);
+    if (this.blobFetches.length >= 30) throw new Error("too many big events for now");
+    this.blobFetches.push(now);
     const bytes = await downloadAndDecrypt(meta);
     return { ...evt, content: td.decode(bytes) };
   }
 
   async onEvent(evt) {
     if (this.seen.has(evt.id) || !Array.isArray(evt.tags) || typeof evt.content !== "string" || evt.content.length > 1e6) return;
+    // Ours first (a tag we follow), before anything is downloaded for it.
+    const h = evt.tags.find((t) => Array.isArray(t) && t[0] === "h")?.[1];
+    if (typeof h !== "string" || !this.subscribedTags?.has(h)) return;
     if (evt.content.startsWith(BLOB_PREFIX)) {
       // Fetched before being marked as seen: if the file server fails, the event comes again later.
       try { evt = await this.unpackEvent(evt); } catch (e) { console.warn("big event not fetched", e); return; }
       if (!evt) return;
     }
-    const h = evt.tags.find((t) => Array.isArray(t) && t[0] === "h")?.[1];
-    if (typeof h !== "string" || !this.subscribedTags?.has(h)) return;
     // Ephemeral events (strict messages, call answers) are for whoever is online at that moment. Some
     // relays still replay them to a later subscription (seen with relay.primal.net): one that comes
     // after the delivery window is dropped, so a message its sender saw as "not delivered" never
@@ -1782,7 +1861,7 @@ export class Client {
     const m = raw?.m ? cleanPayload(raw.m, Date.now()) : null;
     const w = raw?.w ? cleanPushTarget(raw.w) : null;
     const k = typeof raw?.k === "string" && raw.k.length < 60000 && !raw?.g ? raw.k : null; // the inviter's KeyPackage (zero wait)
-    const hello = { n: str(raw?.n, 40) || "?", a: cleanAvatar(raw?.a), b: cleanBotInfo(raw?.b), m: m && m.text != null && !m.t ? { id: m.id, text: m.text, ts: m.ts } : null, g: raw?.g ? { name: str(raw.g.name, 60) || this.t("default.group") } : null, w: w?.e ? w : null, k, spk: b64(spk) };
+    const hello = { n: nameStr(raw?.n, 40) || "?", a: cleanAvatar(raw?.a), b: cleanBotInfo(raw?.b), m: m && m.text != null && !m.t ? { id: m.id, text: m.text, ts: m.ts } : null, g: raw?.g ? { name: str(raw.g.name, 60) || this.t("default.group") } : null, w: w?.e ? w : null, k, spk: b64(spk) };
     if (peek) peek.hello = hello;
     for (const j of joins) { if (!j.hello) j.hello = hello; this.wakeInviter(j); }
   }
@@ -1822,7 +1901,9 @@ export class Client {
     // next start (kept with the join until a relay confirms).
     const acks = await this.pool.publishAny(evt);
     const conv = await this.newConv(state, { kind: "direct", peerName: hello.n || inv.n, relays, role: "invitee" });
-    if (hello.m) conv.messages.push({ id: hello.m.id, text: hello.m.text, ts: hello.m.ts, from: "peer", sender: hello.n, via: "link" });
+    // Zero wait: we made the group (leaf 0), the inviter is the other member: their key names this message.
+    const inviterKey = Object.values(conv.memberByIndex || {}).find((m) => m.key !== this.myKey(conv))?.key;
+    if (hello.m) conv.messages.push({ id: hello.m.id, text: hello.m.text, ts: hello.m.ts, from: "peer", sender: hello.n, via: "link", ...(inviterKey ? { vk: inviterKey } : {}) });
     conv.messages.push(this.sysMsg("system.peerReadsLater", { name: hello.n || inv.n }));
     // Kept for a week: a refusal (the link was already used by someone else) arrives on the welcome tag.
     const join = {
@@ -1852,7 +1933,7 @@ export class Client {
     }
     if (inv.kind !== "direct" || !inv.kp || !inv.priv) return;
     const { impl, ctx } = this.cs(inv.suite);
-    const name = str(body.n, 40) || "?";
+    const name = nameStr(body.n, 40) || "?";
     const spk = unb64(body.spk);
     if (!(await this.verifyLabeled(impl, spk, "welcome-back", `${inv.joinTag}|${wHash}|${body.n}`, body.sig))) return;
     let state;
@@ -1918,7 +1999,7 @@ export class Client {
     try { kpMsg = decode(mlsMessageDecoder, unb64(body.kp)); } catch { return; }
     if (kpMsg?.wireformat !== wireformats.mls_key_package) return;
     if (kpMsg.keyPackage.cipherSuite !== impl.id) return; // not made for this invitation's suite
-    body.n = str(body.n, 40) || "?";
+    body.n = nameStr(body.n, 40) || "?";
     inv.usedKpHash = kpHash;
     if (inv.kind === "group") return this.addToGroup(inv, body, kpMsg.keyPackage, kpHash);
 
@@ -2200,6 +2281,9 @@ export class Client {
     try { msg = decode(mlsMessageDecoder, unb64(content)); } catch { return; }
     if (!msg) return;
     const state = this.loadState(conv);
+    // Another group's message (junk a relay could send to fill the buffer below): dropped at once.
+    const gid = msg.privateMessage?.groupId ?? msg.publicMessage?.content?.groupId;
+    if (gid && hex(gid) !== hex(state.groupContext.groupId)) return;
     const epoch = msg.privateMessage?.epoch ?? msg.publicMessage?.content?.epoch;
     if (epoch != null && epoch > state.groupContext.epoch) {
       // From a later epoch: the commit that leads there has not arrived yet (relays do not preserve order).
@@ -2222,16 +2306,30 @@ export class Client {
       console.warn("undecryptable message ignored", conv.id, String(e.message || e));
       return;
     }
-    res.consumed?.forEach(zeroOutUint8Array);
+    // Not zeroed here: ts-mls still refers to some of these values in the keys it keeps for the past
+    // epochs, and zeroing them made every late message (sent just before a commit) undecryptable. Only
+    // what the state keeps is saved; the rest is left to the garbage collector.
     if (res.kind === "applicationMessage") {
       conv.stateBytes = encode(clientStateEncoder, res.newState);
       if (conv.blocked || conv.left) return; // blocked (a bot) or left: decrypted to keep the keys in step, never shown
-      const sender = conv.memberByIndex?.[res.senderLeafIndex];
+      let sender = conv.memberByIndex?.[res.senderLeafIndex];
+      if (epoch != null && epoch < state.groupContext.epoch) {
+        // From a past epoch (kept a while for late messages): the leaf index is that epoch's, and the seat
+        // may hold someone else now (a removed member's, taken by a newcomer). The sender is found by the
+        // key that sat there then; no longer in the group, the message is dropped.
+        const node = state.historicalReceiverData?.get(epoch)?.ratchetTree?.[res.senderLeafIndex * 2];
+        const key = node?.nodeType === 1 ? hex(node.leaf.signaturePublicKey).slice(0, 16) : null;
+        sender = key ? Object.values(conv.memberByIndex || {}).find((x) => x.key === key) : null;
+        if (!sender) return;
+      }
       let raw;
       try { raw = JSON.parse(td.decode(res.message)); } catch { return; }
       const now = Date.now();
       const m = cleanPayload(raw, now);
       if (!m) return;
+      // Strict ("online only"): the relay's timestamp is not authenticated (a relay can sign a stored event
+      // again, later); the sender's, inside the encryption, is. Too old: never shown (2 minutes of clock skew).
+      if (m.x && now - m.ts > (this.strictDeliveryMs ?? 20000) + 120000) return;
       if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "loc-update", "strict", "gone", "push", "call", "prof"].includes(m.t)) return this.onMeta(conv, sender, m);
       // Ids are chosen by senders: de-duplicate per sender key, so nobody can shadow someone else's message.
       const uid = `${sender?.key || "?"}:${m.id}`;
@@ -2275,6 +2373,7 @@ export class Client {
   }
 
   bufferMessage(conv, content) {
+    if (conv.buffer?.includes(content)) return;
     const buf = [...(conv.buffer || []), content];
     let total = 0;
     const kept = [];
@@ -2313,7 +2412,7 @@ export class Client {
     if (!x || x.kind === "system" || x.kind === "group-invite") return null;
     if (x.uid) { const [k, i] = x.uid.split(":"); return { k, i }; }
     if (x.from === "me") return { k: this.myKey(conv), i: x.id };
-    if (x.via === "link") return { k: conv.memberByIndex?.[0]?.key, i: x.id }; // first message, from the inviter (leaf 0)
+    if (x.via === "link") return { k: x.vk || conv.memberByIndex?.[0]?.key, i: x.id }; // first message, from the inviter (leaf 0, or vk)
     return null;
   }
   findByRef(conv, r) {
@@ -2416,7 +2515,8 @@ export class Client {
       return;
     }
     if (m.t === "press") {
-      if (t && t.from === "me" && sender && !mine) {
+      // Only a button the message offers (a bot never receives data it did not put there itself).
+      if (t && t.from === "me" && sender && !mine && (t.buttons || []).some(([, data]) => data === m.b)) {
         const ev = { conv, sender, message: t, data: m.b };
         setTimeout(() => { try { this.onPress(ev); } catch (e) { console.warn(e); } }, 0);
       }

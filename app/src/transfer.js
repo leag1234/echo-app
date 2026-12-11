@@ -108,7 +108,7 @@ export async function transferState(relays, seed, ms = 5000) {
 // --- browser side ----------------------------------------------------------------------------------
 // Seals the state and puts it on the file servers. Returns the text to write into the APK.
 const INLINE_MAX = 3 * 1024 * 1024;
-export async function createTransfer(store, { next = "" } = {}) {
+export async function createTransfer(store, { next = "", web = "" } = {}) {
   const data = {};
   for (const k of KEYS) { const v = await store.get(k); if (v !== undefined) data[k] = v; }
   const bytes = serialize({ v: 1, data });
@@ -123,7 +123,8 @@ export async function createTransfer(store, { next = "" } = {}) {
   }
   const seed = b64(crypto.getRandomValues(new Uint8Array(16)));
   const created = Date.now();
-  const mark = JSON.stringify({ v: 1, s: seed, c: created, n: String(next || "").slice(0, 20), ...where });
+  // w: "old" when made on Echo's previous address (the app asks that browser to confirm, see main.js).
+  const mark = JSON.stringify({ v: 1, s: seed, c: created, n: String(next || "").slice(0, 20), ...(web === "old" ? { w: "old" } : {}), ...where });
   return { mark, transfer: { seed, created, status: "pending", mark } };
 }
 export const cancelTransfer = (relays, seed) => announce(relays, seed, "cancelled");

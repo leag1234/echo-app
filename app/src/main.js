@@ -419,6 +419,7 @@ function attachment(m) {
     const b = e.currentTarget;
     const viewable = /^(application\/pdf|text\/plain)$/.test(f.mime || "");
     const win = !isVideo && !inApp && !mobile && viewable ? window.open("", "_blank") : null; // at the tap: later, it would be blocked
+    if (win) win.opener = null; // the page shown there cannot reach back to Echo
     b.disabled = true;
     note.textContent = t("chat.downloadingDecrypting");
     try {
@@ -2130,28 +2131,26 @@ function renderLinkConfirm() {
         h("button", { class: "primary", onclick: () => go({ name: "home" }) }, t("common.done"))),
     ];
   }
-  // Right after "Install the app" here, this is the expected next step: say so plainly, without the warning
-  // (still one tap: a link sent by someone else must not take the conversations by itself).
-  const installed = offer.handoff ? recentInstall() : null;
+  // Always the warning, and one tap: a link sent by someone else must never take the conversations, nor
+  // look like the expected next step.
   if (offer.handoff) return [
-    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t(installed ? "handoff.afterInstallTitle" : "handoff.title"))),
+    h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
     h("section", { class: "card" },
-      h("p", {}, t(installed ? "handoff.afterInstall" : "handoff.intro")),
-      installed ? null : h("p", { class: "warn" }, t("handoff.warn")),
+      h("p", {}, t("handoff.intro")),
+      h("p", { class: "warn" }, t("handoff.warn")),
       h("button", { class: "primary big", onclick: async (e) => {
         e.target.disabled = true;
         e.target.textContent = t("link.sending");
         const tapped = Date.now();
         try {
-          await client.acceptLink(offer, t("handoff.browserLabel"), { handoff: true, next: installed?.next });
-          try { localStorage.removeItem(INSTALL_KEY); } catch {}
+          await client.acceptLink(offer, t("handoff.browserLabel"), { handoff: true });
           forgetUrlLink();
           go({ name: "home" }); // the install screen, now saying it is done
           // Back to the app at once: Android lets a page open an app only shortly after a tap (about 5 s).
           // Later, the screen says it is done, with "Open the Echo app".
           if (Date.now() - tapped < 4500) location.href = appIntent();
         } catch (x) { e.target.disabled = false; e.target.textContent = t("handoff.confirm"); notices.push(errText(x)); render(); }
-      } }, t(installed ? "handoff.continue" : "handoff.confirm")),
+      } }, t("handoff.confirm")),
       h("button", { class: "text", onclick: () => { forgetUrlLink(); go({ name: "home" }); location.href = appIntent("?handoff=none"); } }, t("common.cancel"))),
   ];
   const input = h("input", { id: "mylabel", maxlength: 30, value: defaultDeviceLabel() });
@@ -2435,6 +2434,7 @@ function renderWrite() {
     if (!msg) { text.focus(); return; }
     // A computer opens WhatsApp or Signal in a new tab: opened now, at the tap (later, it would be blocked).
     const win = !mobile && (how === "wa" || how === "signal") ? window.open("", "_blank") : null;
+    if (win) win.opener = null; // WhatsApp or Signal's page cannot redirect Echo's tab
     const b = e.currentTarget, label = b.textContent;
     b.disabled = true;
     b.textContent = t("write.preparing"); // at once: the link takes a moment (keys, a relay)
@@ -2515,7 +2515,7 @@ async function downloadApk(mark) {
   setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
 async function startTransfer(next, { open = false } = {}) {
-  const { mark, transfer } = await createTransfer(client.store, { next });
+  const { mark, transfer } = await createTransfer(client.store, { next, web: onOldWeb ? "old" : "" });
   await client.save();
   await client.pause(transfer);
   if (open) location.href = appIntent(`?transfer=${encodeURIComponent(mark)}`); // the app is there already
@@ -2586,13 +2586,6 @@ function renderWall() {
 // first screen. The browser stays possible ("Continue in the browser", remembered on this device); an
 // invitation is still read and answered here first, then renderWall.
 const webChosen = () => { try { return localStorage.getItem("echo-web-ok") === "1"; } catch { return false; } };
-// The browser remembers that the person went to install the app, and from where: the app's first launch
-// then asks this browser for its conversations, and the confirmation can say plainly what is happening.
-const INSTALL_KEY = "echo-install";
-const markInstall = (next) => { try { localStorage.setItem(INSTALL_KEY, JSON.stringify({ at: Date.now(), next: next || "" })); } catch {} };
-const recentInstall = () => {
-  try { const v = JSON.parse(localStorage.getItem(INSTALL_KEY) || "null"); return v && Date.now() - v.at < 6 * 3600e3 ? v : null; } catch { return null; }
-};
 function renderGetApp() {
   const fresh = !client.me;
   return [
@@ -2620,7 +2613,7 @@ function renderGetApp() {
 // the offer goes to the browser directly).
 async function startHandoff(from) {
   if (!client.me) go({ name: "handoff" }); // the waiting screen at once, not the welcome screen meanwhile
-  const { fragment, id } = await client.startLink(t("handoff.appLabel"));
+  const { fragment, id } = await client.startLink(t("handoff.appLabel"), { sameDevice: true });
   const web = from === "old" ? OLD_WEB : ECHO_WEB; // "first": the app's first launch, see above
   go({ name: "handoff", id, web });
   window.EchoAndroid?.openInBrowser(`${web}#l=${fragment}&h=1`);
@@ -2642,7 +2635,10 @@ const afterHandoff = (link) => {
 };
 function renderTransferIn() {
   return [h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("transfer.title"))),
-    h("section", { class: "card" }, h("p", { class: "hint pulse", role: "status" }, t("transfer.taking")))];
+    h("section", { class: "card" }, h("p", { class: "hint pulse", role: "status" }, t(view.checking ? "transfer.checking" : "transfer.taking")),
+      // The browser did not answer (closed, or it could not open the app): again, or a new profile here.
+      view.checking ? h("button", { type: "button", onclick: () => window.EchoAndroid?.openInBrowser(view.url) }, t("transfer.retry")) : null,
+      view.checking ? h("button", { type: "button", class: "text", onclick: () => go({ name: "home" }) }, t("transfer.startFresh")) : null)];
 }
 function renderHandoff() {
   if (!view.id) return [h("header", { class: "hero" }, appLogo(), h("h1", { class: "t-title-l" }, t("handoff.title"))),
@@ -3315,17 +3311,36 @@ async function start() {
     startHandoff(m[1]);
     return true;
   };
-  // First launch of the app, without a profile and not opened by a link: most people come from the
-  // browser's install screen and tapped "Open" in Android's installer. So the browser of this phone is
-  // asked at once for its conversations; with none, it sends straight back here (#handoff=none).
   // In the app: what the browser of this phone wrote into the APK when downloading it (or passed with
   // "continue in the app"): its profile and conversations, taken at the first launch.
+  // Taken only once that browser confirms it made this transfer: anyone can write a mark into a copy of
+  // the APK, or send an app link with one, and a profile planted that way (with its keys and a "linked
+  // device") would let its maker read everything. The app opens the browser with the transfer's seed and
+  // a one-time code (#tv=<seed>.<code>); the browser sends the code back (?transfer-ok=<code>) only if the
+  // seed is the transfer it made and still holds, else "no".
+  let pendingTransfer = null;
   const takeIn = async (mark) => {
-    let seed = "";
-    try { seed = JSON.parse(mark).s || ""; } catch {}
+    let seed = "", web = ECHO_WEB;
+    try { const j = JSON.parse(mark); seed = typeof j.s === "string" ? j.s : ""; if (j.w === "old") web = OLD_WEB; } catch {}
     try { if (!seed || localStorage.getItem("echo-transfer-done") === seed) return; } catch {}
     if (client.me) return; // a profile here already: one only
-    go({ name: "transferIn" });
+    const code = b64u.enc(crypto.getRandomValues(new Uint8Array(18)));
+    pendingTransfer = { mark, seed, code };
+    const url = `${web}#tv=${encodeURIComponent(seed)}.${code}`;
+    go({ name: "transferIn", checking: true, url });
+    window.EchoAndroid?.openInBrowser(url);
+  };
+  const transferConfirmed = async (answer) => {
+    const p = pendingTransfer;
+    if (!p || client.me) return;
+    pendingTransfer = null;
+    const { mark, seed } = p;
+    if (answer !== p.code) { // not made by this phone's browser, or taken already: nothing taken
+      try { localStorage.setItem("echo-transfer-done", seed); } catch {}
+      notices.push(t(answer === "taken" ? "transfer.taken" : "transfer.notConfirmed"));
+      go({ name: "home" });
+      return;
+    }
     try {
       await takeTransfer(client.store, mark, DEFAULT_RELAYS);
       try { localStorage.setItem("echo-transfer-done", seed); } catch {}
@@ -3337,6 +3352,22 @@ async function start() {
     }
   };
   const fromHash = () => { const m = inApp && location.hash.match(/^#transfer=(.+)$/); if (!m) return null; history.replaceState(null, "", location.pathname); try { return decodeURIComponent(m[1]); } catch { return null; } };
+  // The browser's answer (the app may have been restarted meanwhile: then the check starts again).
+  const answerHash = () => { const m = inApp && location.hash.match(/^#transfer-ok=([A-Za-z0-9_-]{1,64})$/); if (!m) return false; history.replaceState(null, "", location.pathname); transferConfirmed(m[1]); return true; };
+  // Browser side: the app asks whether this browser made the transfer it found (answer: the code, "taken"
+  // when the app has it already, or "no").
+  const transferAsked = () => {
+    const m = !inApp && location.hash.match(/^#tv=([^.]{1,200})\.([A-Za-z0-9_-]{16,64})$/);
+    if (!m) return false;
+    history.replaceState(null, "", location.pathname);
+    let seed = ""; try { seed = decodeURIComponent(m[1]); } catch {}
+    const tr = client.moved;
+    const ours = !!tr && tr.seed === seed && tr.status !== "cancelled";
+    location.href = appIntent(`?transfer-ok=${!ours ? "no" : tr.status === "claimed" ? "taken" : m[2]}`);
+    return true;
+  };
+  answerHash();
+  transferAsked();
   if (inApp && !client.me) { const mark = fromHash() || window.EchoAndroid?.transferMark?.() || ""; if (mark) takeIn(mark); }
   else fromHash();
   // Browser: "Open the Echo app" found no app (Android came back here, often the same page: only the
@@ -3360,7 +3391,7 @@ async function start() {
       go(tin.next === "write" ? (usingContacts() ? writeTarget() : { name: "contactsAsk" }) : onlyOne() || { name: "home" });
     }
   }
-  window.addEventListener("hashchange", () => { if (reinstallAsked()) return; const tm = fromHash(); if (tm) { if (!client.me) takeIn(tm); return; } if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
+  window.addEventListener("hashchange", () => { if (reinstallAsked() || answerHash() || transferAsked()) return; const tm = fromHash(); if (tm) { if (!client.me) takeIn(tm); return; } if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && view.name === "chat") render(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (ui.sheet || ui.emoji || ui.panel)) { ui.sheet = null; ui.emoji = false; ui.panel = null; render(); } });
   render();

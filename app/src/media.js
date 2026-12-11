@@ -121,8 +121,9 @@ export async function downloadAndDecrypt(meta) {
       if (!res.ok) throw new Error(`${res.status}`);
       const ct = await readCapped(res, (meta.size || MAX_FILE_BYTES) + 16); // + GCM tag
       if ((await sha256hex(ct)) !== meta.x) throw new Error("hash mismatch");
+      // The very file announced: if the key does not open it, no other copy will (no more downloads).
       const k = await crypto.subtle.importKey("raw", unb64(meta.k), "AES-GCM", false, ["decrypt"]);
-      return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(meta.iv) }, k, ct));
+      try { return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(meta.iv) }, k, ct)); } catch { lastErr = new Error("wrong key"); break; }
     } catch (e) { lastErr = e; }
   }
   const details = lastErr?.message || "no source";

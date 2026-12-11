@@ -1,7 +1,7 @@
 // Boot: install the integrity guard (sw.js), make sure it controls this page, check that the
 // code version is the pinned one, then load the app. Part of the trust root: keep it short.
 const root = document.getElementById("app");
-const say = (html) => { root.innerHTML = html; };
+const say = (html) => { root.innerHTML = html; }; // audit-ok: fixed markup, every value passed through esc() or T()
 
 // The few texts shown here, before the app (and its translations) can be trusted and loaded.
 // Same language choice as the app: the one picked in its settings (mirrored in localStorage),
