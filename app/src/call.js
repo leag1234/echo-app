@@ -13,6 +13,20 @@ export const STUN_SERVERS = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun
 const RING_MS = 45000; // unanswered after that
 const OFFER_FRESH_MS = 60000; // older offers (received late, from the backlog) are ignored
 
+// Group calls (mesh): every participant sends straight to every other one, no media server. What makes
+// it fit a mobile uplink is a very small budget per stream: video at 160×120, 5 frames per second, at
+// most 60 kbit/s; audio (Opus) at most 24 kbit/s. Six people: five streams up, about 400 kbit/s.
+export const GROUP_MAX = 8; // people in the conversation, for the call button
+export const GROUP_VIDEO = { width: 160, height: 120, frameRate: 5 };
+const GROUP_VIDEO_BPS = 60000;
+const GROUP_AUDIO_BPS = 24000;
+const JOIN_WAIT_MS = 20000; // joined, and nobody connected after that: the call is over
+// Joining a call already going on: while in a group call, each participant says "here" every 40 s, in an
+// event relays keep for a minute only. Members who open Echo later (or declined, or missed the ringing)
+// learn from these who is in the call, and can join. Not heard for 90 s: gone.
+const HERE_EVERY_MS = 40000;
+const HERE_FRESH_MS = 90000;
+
 const newCid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 // Test hook: synthetic camera and microphone (no device permission needed).
@@ -31,6 +45,33 @@ function fakeMedia(video) {
   return new MediaStream(tracks);
 }
 
+// Video codecs that do well at very low bitrates first (AV1, then VP9), where the browser has them.
+function preferCodecs(pc) {
+  const caps = typeof RTCRtpReceiver !== "undefined" && RTCRtpReceiver.getCapabilities?.("video")?.codecs;
+  if (!caps) return;
+  const rank = (c) => ({ "video/AV1": 0, "video/VP9": 1, "video/VP8": 2, "video/H264": 3 })[c.mimeType] ?? 4;
+  const order = [...caps].sort((a, b) => rank(a) - rank(b));
+  for (const t of pc.getTransceivers()) {
+    if ((t.sender.track?.kind || t.receiver.track?.kind) !== "video") continue;
+    try { t.setCodecPreferences(order); } catch {}
+  }
+}
+// The group budget, per stream: video at most 60 kbit/s and 5 frames per second, scaled down to 160 px
+// wide if the camera gives more; audio at most 24 kbit/s.
+async function limitSenders(pc) {
+  for (const s of pc.getSenders()) {
+    if (!s.track) continue;
+    const p = s.getParameters();
+    if (!p.encodings?.length) p.encodings = [{}];
+    if (s.track.kind === "video") {
+      const w = s.track.getSettings?.().width || GROUP_VIDEO.width;
+      Object.assign(p.encodings[0], { maxBitrate: GROUP_VIDEO_BPS, maxFramerate: GROUP_VIDEO.frameRate, scaleResolutionDownBy: Math.max(1, w / GROUP_VIDEO.width) });
+      p.degradationPreference = "maintain-resolution";
+    } else Object.assign(p.encodings[0], { maxBitrate: GROUP_AUDIO_BPS });
+    try { await s.setParameters(p); } catch (e) { console.warn("call: limits not applied", e); }
+  }
+}
+
 export class Calls {
   constructor(client, { onChange, onLine, t }) {
     this.client = client;
@@ -38,12 +79,18 @@ export class Calls {
     this.onLine = onLine; // (convId, key, params): a line in the conversation
     this.t = t;
     this.call = null; // { cid, convId, dir, video, status, peerName, pc, local, remote, started, connected, muted, cameraOff, offer }
+    this.ongoing = new Map(); // group calls going on: convId -> { cid, video, people: Map(key -> { name, seen }) }
     client.onCall = (conv, sender, m, mine) => this.onSignal(conv, sender, m, mine);
+    // Forget participants not heard for a while (their app closed without saying goodbye).
+    setInterval(() => { if (this.prune()) this.onChange(); }, 15000);
   }
 
-  async media(video) {
+  async media(video, group = false) {
     if (window.OC_FAKE_MEDIA) return fakeMedia(video);
-    return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: video ? { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } } : false });
+    const v = !video ? false : group
+      ? { facingMode: "user", width: { ideal: GROUP_VIDEO.width }, height: { ideal: GROUP_VIDEO.height }, frameRate: { ideal: GROUP_VIDEO.frameRate, max: 15 } }
+      : { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } };
+    return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: v });
   }
 
   peer() {
@@ -79,6 +126,7 @@ export class Calls {
     if (this.call) return;
     const conv = this.client.convs.find((c) => c.id === convId);
     if (!conv) return;
+    if (conv.kind === "group") return this.startGroup(conv, video);
     this.call = { cid: newCid(), convId, dir: "out", video, status: "starting", peerName: conv.label || conv.peerName, started: Date.now() };
     this.onChange();
     try {
@@ -102,6 +150,7 @@ export class Calls {
   async accept() {
     const c = this.call;
     if (!c || c.dir !== "in" || c.status !== "incoming") return;
+    if (c.group) return this.joinGroup(c);
     c.status = "connecting";
     this.stopRing();
     this.onChange();
@@ -116,7 +165,7 @@ export class Calls {
   }
 
   decline() { this.end("declined"); }
-  hangup() { this.end(this.call?.status === "connected" ? "hangup" : this.call?.dir === "out" ? "cancelled" : "declined"); }
+  hangup() { this.end(this.call?.status === "connected" ? "hangup" : this.call?.dir === "out" ? "cancelled" : this.call?.group && this.call.status !== "incoming" ? "hangup" : "declined"); }
 
   // Ends the call here; tells the other side unless the end came from there (remote) or from another of
   // our own devices; writes a line in the conversation.
@@ -125,8 +174,23 @@ export class Calls {
     if (!c) return;
     this.call = null;
     this.stopRing();
+    clearInterval(c.here);
     try { c.pc?.close(); } catch {}
+    for (const p of c.peers?.values() || []) { try { p.pc.close(); } catch {} }
     c.local?.getTracks().forEach((tr) => tr.stop());
+    if (c.group) {
+      // Leaving a group call: the others drop our connection; declining or missing it tells nobody.
+      if (c.status !== "incoming" && reason !== "elsewhere") this.client.sendCall(c.convId, { k: "leave", cid: c.cid }).catch(() => {});
+      const dur = c.connected ? Math.round((Date.now() - c.connected) / 1000) : 0;
+      const line = dur ? ["call.groupLine", { dur: `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, "0")}` }]
+        : reason === "elsewhere" ? null
+        : ["failed", "media"].includes(reason) ? [`call.${reason}`, {}]
+        : c.dir === "in" ? (reason === "declined" ? null : ["call.groupMissed", { name: c.from }])
+        : ["call.groupNoAnswer", {}];
+      if (line) this.onLine(c.convId, line[0], line[1]);
+      this.onChange();
+      return;
+    }
     if (!remote && reason !== "elsewhere") this.client.sendCall(c.convId, { k: "end", cid: c.cid, r: reason }).catch(() => {});
     const dur = c.connected ? Math.round((Date.now() - c.connected) / 1000) : 0;
     let line = null;
@@ -141,6 +205,7 @@ export class Calls {
 
   async onSignal(conv, sender, m, mine) {
     const c = this.call;
+    if (conv.kind === "group") return this.onGroupSignal(conv, sender, m, mine);
     if (m.k === "offer") {
       if (mine) return; // our own other device calling
       if (Date.now() - m.ts > OFFER_FRESH_MS) return;
@@ -168,6 +233,163 @@ export class Calls {
       if (mine && c.dir === "in") { this.end("elsewhere"); return; } // declined on another of our devices
       this.end(m.r === "busy" ? "busy" : m.r === "declined" ? "declined" : c.status === "connected" ? "hangup" : c.dir === "in" ? "cancelled" : m.r || "hangup", { remote: true });
     }
+  }
+
+  // --- group calls (mesh) ------------------------------------------------------------------------------
+  // ring: the caller asks the group (a stored event for 90 s, with a wake-up). join: someone picks up;
+  // everyone already in the call sends them an offer ({to: their device}), so offers never cross.
+  // offer/answer {to}: one connection per pair, signed inside MLS like 1:1 calls. leave: gone.
+  inCall(c) { return c && c.group && ["waiting", "joining", "connected"].includes(c.status); }
+
+  async startGroup(conv, video) {
+    const cid = newCid();
+    this.call = { group: true, cid, convId: conv.id, dir: "out", video, status: "starting", peerName: conv.label || conv.name || "", started: Date.now(), peers: new Map() };
+    this.onChange();
+    try { this.call.local = await this.media(video, true); } catch { this.end("media"); return; }
+    if (this.call?.cid !== cid) return;
+    this.call.status = "waiting";
+    this.ringback();
+    this.onChange();
+    const ok = await this.client.sendCall(conv.id, { k: "ring", cid, video });
+    if (!ok) { this.end("failed"); return; }
+    this.heartbeat(this.call);
+    setTimeout(() => { const c = this.call; if (c?.cid === cid && c.status === "waiting" && !c.peers.size) this.end("noAnswer"); }, RING_MS);
+  }
+
+  async joinGroup(c) {
+    c.status = "joining";
+    this.stopRing();
+    this.onChange();
+    try { c.local = await this.media(c.video, true); } catch { this.end("media"); return; }
+    if (this.call !== c) return;
+    await this.client.sendCall(c.convId, { k: "join", cid: c.cid, video: c.video });
+    this.heartbeat(c);
+    setTimeout(() => { if (this.call === c && c.status === "joining" && ![...c.peers.values()].some((p) => p.connected)) this.end("failed"); }, JOIN_WAIT_MS);
+  }
+
+  // One connection to one other participant.
+  groupPeer(c, sender) {
+    const old = c.peers.get(sender.key);
+    if (old) { try { old.pc.close(); } catch {} }
+    const pc = new RTCPeerConnection({ iceServers: this.client.tor ? [] : STUN_SERVERS });
+    const p = { key: sender.key, name: sender.name || "", pc, remote: new MediaStream(), connected: false, created: Date.now() };
+    c.peers.set(sender.key, p);
+    pc.ontrack = (e) => { if (c.peers.get(p.key) !== p) return; p.remote.addTrack(e.track); this.onChange(); };
+    pc.onconnectionstatechange = () => {
+      if (this.call !== c || c.peers.get(p.key) !== p) return;
+      if (pc.connectionState === "connected" && !p.connected) {
+        p.connected = true;
+        if (c.status !== "connected") { c.status = "connected"; c.connected = Date.now(); this.stopRing(); }
+        this.onChange();
+      }
+      if (pc.connectionState === "failed") { p.failed = true; this.dropPeer(c, p.key); }
+    };
+    for (const tr of c.local.getTracks()) pc.addTrack(tr, c.local);
+    preferCodecs(pc);
+    return p;
+  }
+
+  dropPeer(c, key) {
+    const p = c.peers.get(key);
+    if (!p) return;
+    try { p.pc.close(); } catch {}
+    c.peers.delete(key);
+    if (c.status === "connected" && !c.peers.size) { this.end("hangup"); return; } // everyone else left
+    this.onChange();
+  }
+
+  // Who is in which group call, from what the group hears (ring, join, here, leave).
+  track(conv, sender, m) {
+    if (!["ring", "join", "here", "leave"].includes(m.k) || Date.now() - m.ts > HERE_FRESH_MS) return;
+    let o = this.ongoing.get(conv.id);
+    if (m.k === "leave") {
+      if (o?.cid === m.cid) { o.people.delete(sender.key); if (!o.people.size) this.ongoing.delete(conv.id); }
+    } else {
+      if (!o || o.cid !== m.cid) { o = { cid: m.cid, video: m.video, people: new Map() }; this.ongoing.set(conv.id, o); }
+      if (m.k === "ring") o.video = m.video;
+      o.people.set(sender.key, { name: sender.name || "", seen: Math.min(Date.now(), m.ts + 5000) });
+    }
+    this.onChange();
+  }
+  prune() {
+    let changed = false;
+    for (const [id, o] of this.ongoing) {
+      for (const [k, p] of o.people) if (Date.now() - p.seen > HERE_FRESH_MS) { o.people.delete(k); changed = true; }
+      if (!o.people.size) { this.ongoing.delete(id); changed = true; }
+    }
+    return changed;
+  }
+  // A group call going on in this conversation that we are not in: { cid, video, names } or null.
+  ongoingIn(convId) {
+    this.prune();
+    const o = this.ongoing.get(convId);
+    if (!o || this.call?.cid === o.cid) return null;
+    return { cid: o.cid, video: o.video, names: [...o.people.values()].map((p) => p.name) };
+  }
+  // Joining it from the conversation's banner.
+  async joinOngoing(convId) {
+    const o = this.ongoing.get(convId);
+    const conv = this.client.convs.find((x) => x.id === convId);
+    if (this.call || !o || !conv) return;
+    this.call = { group: true, cid: o.cid, convId, dir: "in", video: !!o.video, status: "incoming", peerName: conv.label || conv.name || "", from: "", started: Date.now(), peers: new Map() };
+    await this.joinGroup(this.call);
+  }
+  heartbeat(c) {
+    clearInterval(c.here);
+    c.here = setInterval(() => {
+      if (this.call !== c) { clearInterval(c.here); return; }
+      this.client.sendCall(c.convId, { k: "here", cid: c.cid, video: c.video }).catch(() => {});
+    }, HERE_EVERY_MS);
+  }
+
+  async onGroupSignal(conv, sender, m, mine) {
+    this.track(conv, sender, m);
+    const c = this.call;
+    const me = this.client.myKey(conv);
+    if (m.k === "ring") {
+      if (mine || c) return; // our own other device calling, or already in a call
+      if (Date.now() - m.ts > OFFER_FRESH_MS || this.client.tor) return;
+      this.call = { group: true, cid: m.cid, convId: conv.id, dir: "in", video: m.video, status: "incoming", peerName: conv.label || conv.name || "", from: sender.name || "", started: Date.now(), peers: new Map() };
+      this.ring();
+      this.onChange();
+      const cid = m.cid;
+      setTimeout(() => { if (this.call?.cid === cid && this.call.status === "incoming") this.end("noAnswer", { remote: true }); }, RING_MS);
+      return;
+    }
+    if (!c?.group || c.cid !== m.cid) return;
+    if (m.k === "join") {
+      if (mine && c.status === "incoming") { this.end("elsewhere"); return; } // picked up on another of our devices
+      if (!this.inCall(c) || !c.local || sender.key === me) return;
+      // A join older than our connection to them (the relays keep joins a minute): nothing new.
+      const known = c.peers.get(sender.key);
+      if (known && m.ts <= known.created) return;
+      const p = this.groupPeer(c, sender);
+      await p.pc.setLocalDescription(await p.pc.createOffer());
+      await limitSenders(p.pc);
+      const sdp = await this.described(p.pc);
+      if (this.call !== c || c.peers.get(p.key) !== p) return;
+      await this.client.sendCall(c.convId, { k: "offer", cid: c.cid, to: p.key, sdp, video: c.video });
+      return;
+    }
+    if (m.k === "offer") {
+      if (m.to !== me || !this.inCall(c) || !c.local) return;
+      const p = this.groupPeer(c, sender);
+      await p.pc.setRemoteDescription({ type: "offer", sdp: m.sdp });
+      await p.pc.setLocalDescription(await p.pc.createAnswer());
+      await limitSenders(p.pc);
+      const sdp = await this.described(p.pc);
+      if (this.call !== c || c.peers.get(p.key) !== p) return;
+      await this.client.sendCall(c.convId, { k: "answer", cid: c.cid, to: p.key, sdp });
+      return;
+    }
+    if (m.k === "answer") {
+      const p = c.peers.get(sender.key);
+      if (m.to !== me || !p || p.answered) return;
+      p.answered = true;
+      await p.pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
+      return;
+    }
+    if (m.k === "leave") this.dropPeer(c, sender.key);
   }
 
   toggleMute() {

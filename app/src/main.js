@@ -4,7 +4,8 @@ import { openStore } from "./store.js";
 import { prepareFile, MAX_FILE_BYTES, avatarPhoto } from "./media.js";
 import { t, setLang, getLang, detectLang, locale, LANGS, formatLocale, hourCycle, setClock, setRegion, REGIONS } from "./i18n.js";
 import { newVapid, PUSH_FORWARDERS, DIRECT_PUSH_HOSTS, newWebPushKeys, validPushEndpoint } from "./push.js";
-import { Calls, RINGTONE_NAMES, DEFAULT_RINGTONE, previewRingtone } from "./call.js";
+import { Calls, RINGTONE_NAMES, DEFAULT_RINGTONE, previewRingtone, GROUP_MAX } from "./call.js";
+import { updateSigned } from "./update-sig.js";
 import { parseVCards } from "./vcard.js";
 import { Scanner, echoFragment, canScan } from "./scan.js";
 import { createTransfer, markApk, cancelTransfer, transferState, takeTransfer } from "./transfer.js";
@@ -1843,6 +1844,7 @@ function renderChat() {
       callButtons(c),
       modeBadge(c)),
     strictBanner(c),
+    ongoingCallBanner(c),
     messageList([...c.messages, ...scheduledItems(c)], { group, conv: c }),
     c.removed || c.blocked ? null : commandChips(c),
     c.left && !c.removed
@@ -1916,10 +1918,11 @@ function strictCard(c) {
     ...body,
     h("p", { class: "hint" }, t("strict.limits")));
 }
-// --- calls (1:1, peer to peer; see call.js) -----------------------------------------------------------
+// --- calls (1:1 and small groups, peer to peer; see call.js) --------------------------------------------
 let calls = null;
 function callButtons(c) {
-  if (c.kind !== "direct" || c.people?.some((p) => p.bot && !p.me) || c.removed || !window.RTCPeerConnection) return null;
+  if (c.removed || c.left || !window.RTCPeerConnection) return null;
+  if (c.kind === "direct" ? c.people?.some((p) => p.bot && !p.me) : c.kind !== "group" || !c.people || c.people.length < 2 || c.people.length > GROUP_MAX) return null;
   if (client.tor) return null; // a direct connection would reveal the IP address
   const busy = !!calls?.call;
   return [
@@ -1936,6 +1939,7 @@ function renderCall() {
     if (callLayer.root) { callLayer.root.remove(); Object.assign(callLayer, { root: null, cid: null }); clearInterval(callLayer.timer); }
     return;
   }
+  if (c.group) return renderGroupCall(c);
   if (callLayer.cid !== c.cid) {
     callLayer.root?.remove();
     callLayer.cid = c.cid;
@@ -1984,6 +1988,75 @@ function renderCall() {
   }
 }
 
+// A group call: one tile per participant (their video, or their avatar), ours last. The tiles' video
+// elements are kept from one render to the next and only added or removed, never moved (a media element
+// taken out of the page stops playing).
+function renderGroupCall(c) {
+  const conv = client.convs.find((x) => x.id === c.convId);
+  const avatarOf = (key) => Object.values(conv?.memberByIndex || {}).find((m) => m.key === key)?.avatar;
+  if (callLayer.cid !== c.cid) {
+    callLayer.root?.remove();
+    callLayer.cid = c.cid;
+    callLayer.tiles = new Map();
+    callLayer.local = h("video", { class: "call-tile-video", autoplay: true, playsinline: true, muted: true });
+    callLayer.local.muted = true;
+    callLayer.self = h("div", { class: "call-tile self" }, avatar(client.me?.name || "", myAvatar()), callLayer.local, h("span", { class: "call-tile-name" }, t("call.you")));
+    callLayer.grid = h("div", { class: "call-grid" });
+    callLayer.top = h("div", { class: "call-top" });
+    callLayer.ui = h("div", { class: "call-controls" });
+    callLayer.root = h("div", { class: "call-screen group", role: "dialog", "aria-label": t("call.group") }, callLayer.top, callLayer.grid, callLayer.ui);
+    document.body.append(callLayer.root);
+    clearInterval(callLayer.timer);
+    callLayer.timer = setInterval(() => {
+      const el = document.getElementById("call-status"), cc = calls.call;
+      if (el && cc?.status === "connected") el.textContent = groupStatus(cc);
+    }, 1000);
+  }
+  if (c.local && callLayer.local.srcObject !== c.local) callLayer.local.srcObject = c.local;
+  for (const [key, tile] of callLayer.tiles) if (!c.peers.has(key)) { tile.root.remove(); callLayer.tiles.delete(key); }
+  for (const p of c.peers.values()) {
+    let tile = callLayer.tiles.get(p.key);
+    if (!tile) {
+      const video = h("video", { class: "call-tile-video", autoplay: true, playsinline: true });
+      tile = { video, root: h("div", { class: "call-tile", "data-key": p.key }, avatar(p.name, avatarOf(p.key)), video, h("span", { class: "call-tile-name" }, p.name)) };
+      callLayer.tiles.set(p.key, tile);
+      callLayer.grid.insertBefore(tile.root, callLayer.self.isConnected ? callLayer.self : null);
+    }
+    if (tile.video.srcObject !== p.remote) tile.video.srcObject = p.remote;
+    tile.root.classList.toggle("waiting", !p.connected);
+    tile.root.classList.toggle("no-video", !c.video || !p.remote.getVideoTracks().length);
+    tile.video.play?.().catch(() => {});
+  }
+  if (c.status !== "incoming" && !callLayer.self.isConnected) callLayer.grid.append(callLayer.self);
+  callLayer.self.classList.toggle("no-video", !c.video || !c.local || !!c.cameraOff);
+  const n = callLayer.tiles.size;
+  callLayer.grid.dataset.n = String(n + (callLayer.self.isConnected ? 1 : 0));
+  const status = c.status === "incoming" ? t("call.groupIncoming", { name: c.from })
+    : c.status === "starting" || c.status === "waiting" ? t("call.groupWaiting")
+    : c.status === "joining" ? t("call.connecting")
+    : groupStatus(c);
+  const round = (cls, ic, label, onclick, on = false) => h("button", { type: "button", class: `call-round ${cls}${on ? " on" : ""}`, "aria-label": label, title: label, onclick }, icon(ic));
+  callLayer.top.replaceChildren(...[
+    c.status === "incoming" ? avatar(c.peerName, conv?.avatar, { big: true }) : null,
+    h("p", { class: "call-name" }, c.peerName),
+    h("p", { class: "call-status", id: "call-status", "aria-live": "polite" }, status),
+    c.status === "incoming" || c.status === "waiting" ? h("p", { class: "call-note" }, t("call.groupNote")) : null].filter(Boolean));
+  callLayer.ui.replaceChildren(...(c.status === "incoming"
+    ? [round("decline", "phone-off", t("call.decline"), () => calls.decline()), round("accept", c.video ? "video" : "phone", t("call.join"), () => calls.accept())]
+    : [round("", c.muted ? "mic-off" : "mic", c.muted ? t("call.unmute") : t("call.mute"), () => calls.toggleMute(), c.muted),
+       c.video ? round("", c.cameraOff ? "video-off" : "video", c.cameraOff ? t("call.cameraOn") : t("call.cameraOff"), () => calls.toggleCamera(), c.cameraOff) : null,
+       round("decline", "phone-off", t("call.leave"), () => calls.hangup())]).filter(Boolean));
+  callLayer.local.play?.().catch(() => {});
+  if (c.status === "incoming" && document.visibilityState !== "visible" && canNotify && Notification.permission === "granted" && !c.notified) {
+    c.notified = true;
+    navigator.serviceWorker?.getRegistration().then((reg) => reg?.showNotification("Echo", { body: t("call.groupIncomingNotif", { name: c.from, group: c.peerName }), tag: "echo-call", renotify: true, icon: "img/icon-192.png" }));
+  }
+}
+function groupStatus(c) {
+  const n = [...c.peers.values()].filter((p) => p.connected).length + 1;
+  return `${fmtDur((Date.now() - (c.connected || Date.now())) / 1000)} · ${t("call.groupPeople", { n })}`;
+}
+
 // Which mode this conversation is in, always visible in its header: Standard or Strict (with its timer).
 function modeBadge(c) {
   if (c.kind !== "direct" || c.people?.some((p) => p.bot && !p.me) || c.removed) return null;
@@ -1996,6 +2069,16 @@ function modeBadge(c) {
     onclick: () => { ui.panel = { kind: "mode", convId: c.id }; render(); } },
     icon(on ? "lock-keyhole" : "lock"), h("span", {}, label), pending ? h("span", { class: "mode-dot", "aria-hidden": "true" }) : null);
 }
+// A group call going on that we are not in (missed the ringing, declined it, or opened Echo later).
+function ongoingCallBanner(c) {
+  const o = c.kind === "group" && !c.left && !c.removed && calls?.ongoingIn(c.id);
+  if (!o) return null;
+  return h("div", { class: "call-banner", role: "status" },
+    icon(o.video ? "video" : "phone", "inline"),
+    h("span", { class: "call-banner-text" }, t("call.ongoing", { names: o.names.join(", ") })),
+    h("button", { type: "button", class: "primary", disabled: !!calls.call, onclick: () => calls.joinOngoing(c.id) }, t("call.join")));
+}
+
 function strictBanner(c) {
   const s = c.strict;
   if (!s || c.kind !== "direct") return null;
@@ -3096,16 +3179,27 @@ async function enableUnifiedPush() {
     }
   } catch (e) { console.warn("unifiedpush", e); ui.pushState = "failed"; }
 }
-// Android app: a newer APK on the website (checked by the app at start), installed on request.
+// Android app: a newer APK on the website (checked by the app at start), installed on request or, once
+// approved, by the app itself in the background. Only an announcement signed by Echo's update key
+// (update-sig.js, post-quantum) is offered and approved: the app installs nothing else.
 let update = null; // { info, state: "idle" | "busy" | "allow" | "failed", error }
+function signedInfo(info) {
+  if (!info?.latest) return info || {};
+  if (!updateSigned(info.latest)) { console.warn("update: announcement not signed by Echo's key, ignored"); return { ...info, latest: undefined, unsigned: true }; }
+  try { window.EchoUpdate.approve(info.latest.sha256); } catch {}
+  return info;
+}
 function updateInfo() {
   if (!inApp || !window.EchoUpdate) return null;
-  if (!update) { try { update = { info: window.EchoUpdate.info(), state: "idle" }; } catch { update = { info: {}, state: "idle" }; } }
+  if (!update) { try { update = { info: signedInfo(window.EchoUpdate.info()), state: "idle" }; } catch { update = { info: {}, state: "idle" }; } }
   return update;
 }
 async function installUpdate() {
   update.state = "busy";
   render();
+  // Read android.json again (a newer APK may have been published since) and check its signature first.
+  try { update.info = signedInfo(await window.EchoUpdate.check()); } catch {}
+  if (!update.info.latest) { update.state = "failed"; update.error = "not signed"; render(); return; }
   const r = await window.EchoUpdate.install();
   update.state = r === "ok" ? "idle" : r === "permission" ? "allow" : "failed";
   update.error = r;
@@ -3123,7 +3217,7 @@ function versionCard() {
     note ? h("p", {}, note) : null,
     u.info.latest
       ? h("button", { class: "primary", disabled: u.state === "busy", onclick: installUpdate }, u.state === "busy" ? t("update.downloading") : t("update.install"))
-      : h("button", { onclick: async (e) => { e.target.disabled = true; e.target.textContent = t("update.checking"); update = { info: await window.EchoUpdate.check(), state: "idle", checked: true }; render(); } }, t("update.check")));
+      : h("button", { onclick: async (e) => { e.target.disabled = true; e.target.textContent = t("update.checking"); update = { info: signedInfo(await window.EchoUpdate.check()), state: "idle", checked: true }; render(); } }, t("update.check")));
 }
 function updateBanner() {
   const u = updateInfo();
@@ -3137,7 +3231,7 @@ function updateBanner() {
 }
 if (inApp) {
   window.addEventListener("echo-update", (e) => {
-    try { update = { info: window.EchoUpdate.info(), state: e.detail.type === "failed" ? "failed" : "idle", error: e.detail.type === "failed" ? e.detail.value : null }; } catch {}
+    try { update = { info: signedInfo(window.EchoUpdate.info()), state: e.detail.type === "failed" ? "failed" : "idle", error: e.detail.type === "failed" ? e.detail.value : null }; } catch {}
     render();
   });
   // A new address from the distributor (it may change), or the registration ended there.
@@ -3146,6 +3240,7 @@ if (inApp) {
     if (e.detail.type === "endpoint" || e.detail.type === "unregistered") enablePush().then(() => render());
   });
   window.echoOpenConv = (id) => { if (client?.convs.some((c) => c.id === id)) go({ name: "chat", id }); };
+  updateInfo(); // checks the signature of an update already announced, whatever screen comes first
 }
 async function disablePush() {
   if (inApp) { try { window.EchoPush.unregister(); } catch {} }
@@ -3284,6 +3379,7 @@ async function start() {
   client.onBook = onBookFromLink;
   client.onErase = onErase;
   calls = new Calls(client, { onChange: () => { renderCall(); render(); }, onLine: (id, key, params) => client.addCallLine(id, key, params), t });
+  if (globalThis.OC_TEST_RELAY) window.__echo = { client, calls }; // tests only (set by the test scripts)
   // Countdowns of ephemeral messages on the open conversation: refreshed every 5 s.
   setInterval(() => {
     const c = view.name === "chat" && client.convs.find((x) => x.id === view.id);

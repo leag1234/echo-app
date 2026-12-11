@@ -420,12 +420,15 @@ function cleanPayloadOf(m, now) {
     return typeof m.on === "boolean" ? { id: m.id, ts, t: m.t, on: m.on, ttl: EPHEMERAL_TTLS.includes(m.ttl) ? m.ttl : 300 } : null;
   }
   if (m.t === "call") {
-    // 1:1 calls (WebRTC): offer and answer carry the session description, end carries a reason.
-    const k = ["offer", "answer", "end"].includes(m.k) ? m.k : null;
+    // Calls (WebRTC). 1:1: offer and answer carry the session description, end carries a reason.
+    // Groups: ring, join and leave carry nothing more; offer and answer name the device they are for
+    // (to: its key), since everyone in the group receives them.
+    const k = ["offer", "answer", "end", "ring", "join", "here", "leave"].includes(m.k) ? m.k : null;
     const cid = typeof m.cid === "string" && /^[0-9a-f]{16}$/.test(m.cid) ? m.cid : null;
-    const sdp = k && k !== "end" ? str(m.sdp, 30000) : undefined;
-    if (!k || !cid || (k !== "end" && !sdp)) return null;
-    return { id: m.id, ts, t: m.t, k, cid, sdp, video: m.video === true, r: str(m.r, 20) || undefined };
+    const sdp = k === "offer" || k === "answer" ? str(m.sdp, 30000) : undefined;
+    const to = typeof m.to === "string" && /^[0-9a-f]{16}$/.test(m.to) ? m.to : undefined;
+    if (!k || !cid || ((k === "offer" || k === "answer") && !sdp)) return null;
+    return { id: m.id, ts, t: m.t, k, cid, sdp, to, video: m.video === true, r: str(m.r, 20) || undefined };
   }
   if (m.t === "push") {
     const target = cleanPushTarget(m.p);
@@ -2456,7 +2459,8 @@ export class Client {
       return;
     }
     if (m.t === "call") {
-      if (conv.kind !== "direct" || !sender?.key || sender.key === this.myKey(conv)) return;
+      if (!["direct", "group"].includes(conv.kind) || !sender?.key || sender.key === this.myKey(conv)) return;
+      if (conv.kind === "direct" ? ["ring", "join", "here", "leave"].includes(m.k) || m.to : !["ring", "join", "here", "leave"].includes(m.k) && !m.to) return;
       setTimeout(() => { try { this.onCall?.(conv, sender, m, !!mine); } catch (e) { console.warn(e); } }, 0);
       return;
     }
@@ -2597,7 +2601,7 @@ export class Client {
     return { local, done };
   }
 
-  // --- calls (1:1, WebRTC) -------------------------------------------------------------------------
+  // --- calls (1:1 and small groups, WebRTC) ----------------------------------------------------------
   // Signalling travels inside the conversation (encrypted, signed by the sender's leaf key, so the
   // DTLS fingerprints in the session descriptions are authenticated: nobody can sit in the middle of
   // the media). The offer is kept by relays for 90 s only, so that a device woken by a notification
@@ -2606,9 +2610,10 @@ export class Client {
   async sendCall(convId, payload) {
     return this.enqueue(async () => {
       const conv = this.convs.find((c) => c.id === convId);
-      if (!conv || conv.kind !== "direct" || conv.removed || this.tor) return false;
+      if (!conv || !["direct", "group"].includes(conv.kind) || conv.removed || conv.left || this.tor) return false;
       const msg = { t: "call", ...payload };
-      if (payload.k === "offer") { await this._sendControl(conv, msg, { ttl: 90 }); this.wakeOthers(conv); }
+      if ((payload.k === "offer" && !payload.to) || payload.k === "ring") { await this._sendControl(conv, msg, { ttl: 90 }); this.wakeOthers(conv); }
+      else if (payload.k === "here" || payload.k === "join") await this._sendControl(conv, msg, { ttl: 60 }); // found by those who open Echo later
       else await this._sendControl(conv, msg, { kind: EPH_KIND });
       return true;
     });

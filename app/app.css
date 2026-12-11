@@ -560,6 +560,21 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 .call-round.on { background: white; color: black; }
 .call-round.decline { background: crimson; }
 .call-round.accept { background: seagreen; }
+.call-banner { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-2) var(--space-4) 0; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border-radius: var(--radius-m); background: var(--primary); color: var(--on-primary, white); }
+.call-banner-text { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; font-weight: 600; font-size: var(--fs-body-s); line-height: 1.3; }
+.call-banner .primary { background: white; color: var(--primary); min-height: 2.5rem; padding: 0 var(--space-4); }
+/* Group calls: a grid of small tiles (160×120 video, shown as is: soft, not stretched to full screen). */
+.call-screen.group { gap: var(--space-3); }
+.call-screen.group .call-top { padding: calc(var(--space-6) + env(safe-area-inset-top)) var(--space-6) 0; }
+.call-screen.group .call-controls { padding: 0 var(--space-6) calc(var(--space-8) + env(safe-area-inset-bottom)); }
+.call-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: center; gap: var(--space-2); padding: 0 var(--space-3); }
+.call-grid[data-n="1"] { grid-template-columns: minmax(0, 1fr); }
+.call-tile { position: relative; aspect-ratio: 4 / 3; border-radius: var(--radius-m); overflow: hidden; background: #22251f; display: grid; place-items: center; }
+.call-tile-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.call-tile.self .call-tile-video { transform: scaleX(-1); }
+.call-tile.no-video .call-tile-video { opacity: 0; }
+.call-tile.waiting { opacity: 0.55; }
+.call-tile-name { position: absolute; left: var(--space-2); bottom: var(--space-2); max-width: calc(100% - var(--space-4)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-label); background: rgb(0 0 0 / 0.55); padding: 0 var(--space-2); border-radius: var(--radius-m); }
 .ringtones { display: flex; flex-direction: column; gap: var(--space-1); }
 .ringtone { justify-content: flex-start; background: var(--surface-2); color: var(--text); font-weight: 500; }
 .ringtone.on { background: var(--primary-soft); color: var(--on-primary-soft); font-weight: 600; }

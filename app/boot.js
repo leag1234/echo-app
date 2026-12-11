@@ -258,6 +258,7 @@ async function bootAndroid() {
     info: () => JSON.parse(A.updateInfo()),
     check: async () => JSON.parse(await call("updateCheck")),
     install: () => call("updateInstall"),
+    approve: (sha256) => A.updateApprove(String(sha256)),
   };
   window.EchoPush = {
     distributors: () => JSON.parse(A.pushDistributors()),
