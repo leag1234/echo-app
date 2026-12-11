@@ -308,6 +308,12 @@ export { cleanAvatar };
 // Strict conversations: a message disappears this many seconds after it was displayed.
 export const EPHEMERAL_TTLS = [60, 300, 600];
 const EPH_MAX_MS = 24 * 3600000; // never displayed: gone after a day anyway
+// Strict conversations: how long a device keeps the MLS keys of messages that have not arrived (skipped
+// generations, past epochs). ts-mls keeps them for late messages (10 generations, 4 epochs: days in a quiet
+// conversation), so a device that was offline when an ephemeral message was sent could decrypt a copy a
+// relay kept (ProVerif ephemeral-3). 10 minutes covers relays delivering out of order and a member left
+// behind asking to rejoin (after 2 minutes); content older than 20 s + 2 min is not shown anyway.
+const STRICT_KEEP_KEYS_MS = 10 * 60000;
 const CONTENT_TYPES = [undefined, "file", "card", "poll", "loc"];
 // A profile photo: a small palette PNG in base64 (1.5 KB at most, a little more allowed), nothing else.
 const cleanPic = (d) => (typeof d === "string" && d.length <= 2800 && d.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+=*$/.test(d) ? d : null);
@@ -2862,11 +2868,47 @@ export class Client {
   }
   async sweepEphemeral() {
     const now = Date.now();
+    let purged = false;
     for (const conv of this.convs) {
       const doomed = conv.messages.filter((x) => x.eph && (
         x.eph.seen ? now > x.eph.seen + x.eph.ttl * (this.ephUnitMs ?? 1000) : now > x.eph.at + EPH_MAX_MS));
       if (doomed.length) this.erase(conv, doomed);
+      if (now - (conv.keysPurged || 0) >= (this.keyPurgeEveryMs ?? 30000) && this.purgeStrictKeys(conv, now)) purged = true;
     }
+    if (purged) await this.save();
+  }
+
+  // Strict conversations: drop the keys kept for messages that have not arrived, once they have waited
+  // STRICT_KEEP_KEYS_MS on this device (timed from when this device first saw them kept, so a device that
+  // comes back and receives a burst out of order still reads it). Also for a while after strict mode is
+  // turned off, for the keys kept while it was on. Runs in the queue, like message processing.
+  purgeStrictKeys(conv, now = Date.now()) {
+    const keep = this.strictKeepKeysMs ?? STRICT_KEEP_KEYS_MS;
+    if (!conv.stateBytes || conv.removed || conv.left) return false;
+    if (conv.strict?.active) conv.strict.purgeUntil = now + 2 * keep;
+    else if (!(conv.strict?.purgeUntil > now)) { delete conv.keyClock; return false; }
+    conv.keysPurged = now;
+    const state = this.loadState(conv);
+    const was = conv.keyClock || {}, clock = {};
+    let changed = false;
+    const expired = (id) => { clock[id] = was[id] ?? now; return now - clock[id] >= keep; };
+    const ratchets = (tree, prefix) => {
+      for (const [node, leaf] of Object.entries(tree?.leafNodes || {})) {
+        for (const kind of ["application", "handshake"]) {
+          const unused = leaf?.[kind]?.unusedGenerations || {};
+          for (const gen of Object.keys(unused)) {
+            if (expired(`${prefix}:${node}:${kind[0]}:${gen}`)) { delete unused[gen]; delete clock[`${prefix}:${node}:${kind[0]}:${gen}`]; changed = true; }
+          }
+        }
+      }
+    };
+    ratchets(state.secretTree, `g${state.groupContext.epoch}`);
+    for (const epoch of [...(state.historicalReceiverData?.keys() || [])]) {
+      if (expired(`e${epoch}`)) { state.historicalReceiverData.delete(epoch); delete clock[`e${epoch}`]; changed = true; }
+    }
+    conv.keyClock = clock;
+    if (changed) conv.stateBytes = encode(clientStateEncoder, state);
+    return changed;
   }
 
   // Attachment: encrypted and uploaded first (slow, outside the queue), then announced through MLS

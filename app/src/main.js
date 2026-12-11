@@ -19,6 +19,7 @@ const LANG_KEY = "oc-lang"; // copy of the language preference, readable before 
 
 let client;
 let view = { name: "home" };
+let social = null; // the Publications preview (web/app/social/), if that folder is there
 let relayStatus = [];
 let notices = [];
 const peeks = new Map(); // invite secret -> { entry, started } while an invitation is being looked at
@@ -2370,9 +2371,10 @@ async function loadBook() {
 }
 
 function tabBar(current) {
-  const tab = (name, ic, label) => h("button", { type: "button", "aria-current": current === name ? "page" : null, onclick: () => go({ name }) }, icon(ic), h("span", {}, label));
+  const tab = (name, ic, label) => h("button", { type: "button", "aria-current": current === name ? "page" : null, onclick: () => go({ name }) }, typeof ic === "string" ? icon(ic) : ic, h("span", {}, label));
   return h("nav", { class: "tabbar", "aria-label": t("tabs.label") },
-    tab("home", "message-square", t("tabs.chats")), tab("contacts", "users", t("tabs.contacts")));
+    tab("home", "message-square", t("tabs.chats")), tab("contacts", "users", t("tabs.contacts")),
+    social ? tab("social", social.icon(), social.label()) : null);
 }
 
 // Second welcome screen: use the contacts of this phone (or say simply why not).
@@ -2777,6 +2779,14 @@ const VIEWS = {
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
   member: renderMember, linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
+
+// Optional module: the Publications preview (web/app/social/). Deleting that folder removes the tab; the
+// import below then fails quietly.
+social = await import("../social/social.js").then((m) => m.mount({
+  h, avatar, tabBar, lang: () => getLang(), me: () => client?.me ? { ...client.me, avatar: myAvatar() } : null,
+  groups: () => (client?.convs || []).filter((c) => c.kind === "group" && !c.left && !c.removed).map((c) => c.name),
+})).catch(() => null);
+if (social) VIEWS.social = social.view;
 
 let lastViewKey = "";
 const viewKey = () => [view.name, view.id, view.joinId, view.invite?.s, view.groupId, view.offer?.s, view.linkId, view.person, view.pick, view.p?.name].join("|");
