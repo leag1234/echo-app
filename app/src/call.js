@@ -37,12 +37,24 @@ export const GROUP_MAX = 8; // people in the conversation, for the call button
 export const GROUP_VIDEO = { width: 160, height: 120, frameRate: 5 };
 const GROUP_VIDEO_BPS = 60000;
 const GROUP_AUDIO_BPS = 24000;
-const JOIN_WAIT_MS = 20000; // joined, and nobody connected after that: the call is over
+const JOIN_WAIT_MS = 45000; // joined, and nobody connected after that: the call is over (mobile networks: signalling can take 15 s)
 // Joining a call already going on: while in a group call, each participant says "here" every 40 s, in an
 // event relays keep for a minute only. Members who open Echo later (or declined, or missed the ringing)
 // learn from these who is in the call, and can join. Not heard for 90 s: gone.
 const HERE_EVERY_MS = 40000;
 const HERE_FRESH_MS = 90000;
+
+// Does a session description offer an IPv6 address? Echo connects devices directly, with no relay of
+// any kind: between a mobile network (behind the operator's shared IPv4 address) and anything else, that
+// works only with IPv6 on both sides. When a connection fails, the app says who lacks it.
+const hasV6 = (sdp) => (sdp || "").split("\n").some((l) => { if (!l.startsWith("a=candidate:")) return false; const f = l.trim().split(" "); return f[4]?.includes(":"); });
+// failInfo: { name, us, them } -> the notice to show, or null when both sides had IPv6.
+function v6Reason(f) {
+  if (!f) return null;
+  if (!f.us) return ["call.noIPv6Me", {}];
+  if (!f.them) return ["call.noIPv6Them", { name: f.name }];
+  return null;
+}
 
 // What happens in a call, for remote debugging (no addresses, no session descriptions).
 const trace = (...a) => console.info("call:", ...a);
@@ -103,9 +115,12 @@ async function limitSenders(pc, tier = "normal") {
 // person, the share of packets lost on the way (reported by them), the round trip time.
 export function tierFor({ avail, loss, rtt }, current) {
   const order = ["audio", "low", "normal"];
-  const terrible = (avail && avail < 35000) || loss > 0.2 || rtt > 1.5;
-  const bad = (avail && avail < 100000) || loss > 0.08 || rtt > 0.8;
-  const good = (!avail || avail > 160000) && loss < 0.02 && rtt < 0.4;
+  // Losses and round trip decide. WebRTC's bandwidth estimate only counts when it collapses: it stays
+  // low while little is sent (seen on 4G: 72 kbit/s estimated, no loss, 58 ms), so it cannot be a
+  // reason to stay down.
+  const terrible = (avail && avail < 25000) || loss > 0.2 || rtt > 1.5;
+  const bad = (avail && avail < 50000) || loss > 0.08 || rtt > 0.8;
+  const good = (!avail || avail >= 50000) && loss < 0.02 && rtt < 0.4;
   if (terrible) return "audio";
   if (bad) return order.indexOf(current) > 1 ? "low" : current;
   if (good) return order[Math.min(order.indexOf(current) + 1, 2)];
@@ -113,8 +128,10 @@ export function tierFor({ avail, loss, rtt }, current) {
 }
 
 export class Calls {
-  constructor(client, { onChange, onLine, t }) {
+  constructor(client, { onChange, onLine, onNotice, quiet, t }) {
     this.client = client;
+    this.quiet = quiet || (() => false); // a call that must not ring (calls set to silent, a muted conversation)
+    this.onNotice = onNotice || (() => {});
     this.onChange = onChange; // the call screen must be redrawn
     this.onLine = onLine; // (convId, key, params): a line in the conversation
     this.t = t;
@@ -147,7 +164,10 @@ export class Calls {
       const c = this.call;
       if (!c || c.pc !== pc) return;
       if (pc.connectionState === "connected" && c.status !== "connected") { c.status = "connected"; c.connected = Date.now(); this.onChange(); }
-      if (pc.connectionState === "failed") this.end("failed");
+      if (pc.connectionState === "failed") {
+        c.failInfo = { name: c.peerName, us: hasV6(pc.localDescription?.sdp), them: hasV6(pc.remoteDescription?.sdp) };
+        this.end("failed");
+      }
     };
     return pc;
   }
@@ -221,12 +241,15 @@ export class Calls {
     try { c.pc?.close(); } catch {}
     for (const p of c.peers?.values() || []) { try { p.pc.close(); } catch {} }
     c.local?.getTracks().forEach((tr) => tr.stop());
+    const why = !c.connected && v6Reason(c.failInfo);
+    if (why) this.onNotice(why[0] + "Long", why[1]);
     if (c.group) {
       // Leaving a group call: the others drop our connection; declining or missing it tells nobody.
       if (c.status !== "incoming" && reason !== "elsewhere") this.client.sendCall(c.convId, { k: "leave", cid: c.cid }).catch(() => {});
       const dur = c.connected ? Math.round((Date.now() - c.connected) / 1000) : 0;
       const line = dur ? ["call.groupLine", { dur: `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, "0")}` }]
         : reason === "elsewhere" ? null
+        : why ? why
         : ["failed", "media"].includes(reason) ? [`call.${reason}`, {}]
         : c.dir === "in" ? (reason === "declined" ? null : ["call.groupMissed", { name: c.from }])
         : ["call.groupNoAnswer", {}];
@@ -239,6 +262,7 @@ export class Calls {
     let line = null;
     if (dur) line = ["call.line", { dur: `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, "0")}` }];
     else if (reason === "elsewhere") line = null;
+    else if (why) line = why;
     else if (["failed", "media"].includes(reason)) line = [`call.${reason}`, {}];
     else if (c.dir === "in") line = reason === "declined" ? ["call.youDeclined", {}] : ["call.missed", {}];
     else line = { noAnswer: ["call.noAnswer", {}], declined: ["call.declined", {}], busy: ["call.busy", { name: c.peerName }], cancelled: ["call.cancelled", {}] }[reason] || ["call.ended", {}];
@@ -329,7 +353,19 @@ export class Calls {
         this.onChange();
       }
       trace("peer", p.name, pc.connectionState, "ice:", pc.iceConnectionState);
-      if (pc.connectionState === "failed") { p.failed = true; this.dropPeer(c, p.key); }
+      if (pc.connectionState === "failed" || pc.connectionState === "connected") {
+        // Which kinds of addresses were tried (no addresses themselves): host/srflx, IPv4/IPv6, and the pairs.
+        const kind = (c) => `${c.candidateType}/${c.protocol}/${String(c.address || c.ip || "").includes(":") ? "v6" : "v4"}`;
+        pc.getStats().then((r) => { const l = [], rm = [], pairs = []; r.forEach((s) => { if (s.type === "local-candidate") l.push(kind(s)); if (s.type === "remote-candidate") rm.push(kind(s)); if (s.type === "candidate-pair") pairs.push(s.state); }); trace("candidates", p.name, "local", [...new Set(l)].join(" "), "| remote", [...new Set(rm)].join(" "), "| pairs", pairs.join(",")); }).catch(() => {});
+      }
+      if (pc.connectionState === "failed") {
+        p.failed = true;
+        c.failInfo ||= { name: p.name, us: p.v6us !== false, them: p.v6them !== false };
+        if (!p.v6us || !p.v6them) c.failInfo = { name: p.name, us: !!p.v6us, them: !!p.v6them };
+        this.dropPeer(c, p.key);
+        // Nobody else in the call and never connected: no point waiting (the line says why).
+        if (this.call === c && c.status !== "connected" && !c.peers.size && (c.status === "joining" || (this.client.convs.find((x) => x.id === c.convId)?.people?.length || 0) <= 2)) this.end("failed");
+      }
     };
     for (const tr of c.local.getTracks()) pc.addTrack(tr, c.local);
     preferCodecs(pc);
@@ -450,17 +486,20 @@ export class Calls {
       await limitSenders(p.pc, p.tier);
       const sdp = await this.described(p.pc);
       if (this.call !== c || c.peers.get(p.key) !== p) return;
+      p.v6us = hasV6(sdp);
       await this.client.sendCall(c.convId, { k: "offer", cid: c.cid, to: p.key, sdp, video: c.video });
       return;
     }
     if (m.k === "offer") {
       if (m.to !== me || !this.inCall(c) || !c.local) return;
       const p = this.groupPeer(c, sender);
+      p.v6them = hasV6(m.sdp);
       await p.pc.setRemoteDescription({ type: "offer", sdp: m.sdp });
       await p.pc.setLocalDescription(await p.pc.createAnswer());
       await limitSenders(p.pc, p.tier);
       const sdp = await this.described(p.pc);
       if (this.call !== c || c.peers.get(p.key) !== p) return;
+      p.v6us = hasV6(sdp);
       await this.client.sendCall(c.convId, { k: "answer", cid: c.cid, to: p.key, sdp });
       return;
     }
@@ -468,6 +507,9 @@ export class Calls {
       const p = c.peers.get(sender.key);
       if (m.to !== me || !p || p.answered) return;
       p.answered = true;
+      p.v6them = hasV6(m.sdp);
+      const kinds = (sdp) => [...new Set((sdp || "").split("\n").filter((x) => x.startsWith("a=candidate:")).map((x) => { const f = x.trim().split(" "); return `${f[7]}/${f[2].toLowerCase()}/${f[4].includes(":") ? "v6" : f[4].endsWith(".local") ? "mdns" : "v4"}`; }))].join(" ");
+      trace("addresses", p.name, "ours:", kinds(p.pc.localDescription?.sdp), "| theirs:", kinds(m.sdp));
       await p.pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
       return;
     }
@@ -497,6 +539,7 @@ export class Calls {
   // Ringing: synthesised in the page (no sound files), in the style chosen in Settings.
   ring() {
     this.stopRing();
+    if (this.quiet(this.call?.convId)) return;
     if (window.EchoCall) return; // the Android app rings with the phone's own ringtone (Ringer.java)
     try { navigator.vibrate?.([300, 200, 300, 200, 300]); } catch {}
     const tone = ringtone(this.client.prefs.ringtone);

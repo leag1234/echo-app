@@ -895,11 +895,11 @@ function renderPanel() {
     const tile = (ic, label, onclick) => h("button", { type: "button", class: "tile", onclick }, h("span", { class: "tile-icon" }, icon(ic)), h("span", { class: "t-label" }, label));
     body = [
       h("p", { class: "panel-title t-title-m" }, t("chat.attach")),
-      client.tor ? h("p", { class: "hint" }, icon("shield", "inline"), t("tor.filesOff")) : null,
+      filesOffTor() ? h("p", { class: "hint" }, icon("shield", "inline"), t("tor.filesOff")) : null,
       h("div", { class: "tiles" },
-        client.tor || !(mobile || inApp) ? null : tile("camera", t("attach.camera"), () => pick("image/*", true)),
-        client.tor ? null : tile("image", t("attach.media"), () => pick("image/*,video/*")),
-        client.tor ? null : tile("file", t("attach.document"), () => pick("")),
+        filesOffTor() || !(mobile || inApp) ? null : tile("camera", t("attach.camera"), () => pick("image/*", true)),
+        filesOffTor() ? null : tile("image", t("attach.media"), () => pick("image/*,video/*")),
+        filesOffTor() ? null : tile("file", t("attach.document"), () => pick("")),
         tile("chart-bar", t("attach.poll"), () => open("poll", { n: 2 })),
         tile("map-pin", t("attach.location"), () => open("location")),
         tile("calendar-clock", t("attach.later"), () => open("later", { text: document.getElementById("msg")?.value.trim() || "" }))),
@@ -1158,7 +1158,7 @@ function composer(onText, placeholder = t("chat.placeholder"), onFile = null, co
     sendBtn);
   // Empty field: the round button records a voice message; with text: it sends.
   function sendBtn_update() {
-    const voice = conv && onFile && canRecord && !client.tor && !input.value.trim();
+    const voice = conv && onFile && canRecord && !filesOffTor() && !input.value.trim();
     sendBtn.type = voice ? "button" : "submit";
     sendBtn.classList.toggle("has-text", !voice);
     sendBtn.replaceChildren(icon(voice ? "mic" : "send-horizontal"));
@@ -1354,6 +1354,12 @@ function renderConvSheet() {
     h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")),
   ] : [
     h("p", { class: "sheet-preview" }, name),
+    ...(client.isMuted(c)
+      ? [h("button", { type: "button", onclick: async () => { ui.convSheet = null; await client.setMuted(c.id, undefined); render(); } }, icon("bell"), t("conv.unmute"))]
+      : ui.convSheet.mute
+      ? [["conv.mute1h", 3600e3], ["conv.mute8h", 8 * 3600e3], ["conv.muteAlways", null]].map(([k, ms]) =>
+          h("button", { type: "button", onclick: async () => { ui.convSheet = null; await client.setMuted(c.id, ms == null ? null : Date.now() + ms); render(); } }, icon("bell-off"), t(k)))
+      : [h("button", { type: "button", onclick: () => { ui.convSheet.mute = true; render(); } }, icon("bell-off"), t("conv.mute"))]),
     h("button", { type: "button", onclick: async () => { ui.convSheet = null; await client.setArchived(c.id, !c.archived); render(); } }, icon("archive"), t(c.archived ? "conv.unarchive" : "conv.archive")),
     h("button", { type: "button", class: "danger", onclick: () => { ui.convSheet.confirm = true; render(); } }, icon("trash-2"), t("conv.delete")),
     h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")),
@@ -1392,7 +1398,7 @@ function renderHome({ archived = false } = {}) {
       onclick: unlessHeld(() => go({ name: "chat", id: c.id })), ...holdFor(() => { buzz(10); ui.convSheet = { id: c.id }; ui.sheetAt = Date.now(); render(); }) },
       avatar(convTitle(c), peer?.avatar, { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
       h("span", { class: "row-main" },
-        h("span", { class: "row-top" }, h("span", { class: "row-title" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null), h("span", { class: "row-time" }, fmtWhen(last?.ts || c.created))),
+        h("span", { class: "row-top" }, h("span", { class: "row-title" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null, client.isMuted(c) ? h("span", { class: "muted-mark", title: t("conv.muted"), "aria-label": t("conv.muted") }, icon("bell-off", "inline")) : null), h("span", { class: "row-time" }, fmtWhen(last?.ts || c.created))),
         h("span", { class: "row-bottom" }, h("span", { class: "row-sub" }, ...preview(c)),
           c.mentions ? h("span", { class: "count mention-count", title: t("mention.badge") }, "@") : null,
           c.unread ? h("span", { class: "count" }, c.unread) : null))));
@@ -1936,7 +1942,7 @@ let appCallState = "idle";
 function tellAppCall() {
   if (!inApp || !window.EchoCall) return;
   const c = calls?.call;
-  const s = !c ? "idle" : c.status === "incoming" ? "ringing" : "active";
+  const s = !c ? "idle" : c.status === "incoming" ? (quietCall(c.convId) ? "silent" : "ringing") : "active";
   if (s === appCallState) return;
   appCallState = s;
   try { window.EchoCall.state(s, !!c?.video); } catch {}
@@ -1996,7 +2002,8 @@ function renderCall() {
   // Incoming while Echo is in the background: a notification (the ring only plays while it is open).
   if (c.status === "incoming" && document.visibilityState !== "visible" && canNotify && Notification.permission === "granted" && !c.notified) {
     c.notified = true;
-    navigator.serviceWorker?.getRegistration().then((reg) => reg?.showNotification("Echo", { body: t("call.incomingNotif", { name: c.peerName }), tag: "echo-call", renotify: true, icon: "img/icon-192.png" }));
+    if (!inApp && notifyLevel() !== "none" && !client.isMuted(client.convs.find((x) => x.id === c.convId)))
+      navigator.serviceWorker?.getRegistration().then((reg) => reg?.showNotification("Echo", { body: notifyLevel() === "discreet" ? t("call.incomingShort") : t("call.incomingNotif", { name: c.peerName }), tag: "echo-call", renotify: true, silent: quietCall(c.convId), icon: "img/icon-192.png" }));
   }
 }
 
@@ -2061,7 +2068,8 @@ function renderGroupCall(c) {
   callLayer.local.play?.().catch(() => {});
   if (c.status === "incoming" && document.visibilityState !== "visible" && canNotify && Notification.permission === "granted" && !c.notified) {
     c.notified = true;
-    navigator.serviceWorker?.getRegistration().then((reg) => reg?.showNotification("Echo", { body: t("call.groupIncomingNotif", { name: c.from, group: c.peerName }), tag: "echo-call", renotify: true, icon: "img/icon-192.png" }));
+    if (!inApp && notifyLevel() !== "none" && !client.isMuted(client.convs.find((x) => x.id === c.convId)))
+      navigator.serviceWorker?.getRegistration().then((reg) => reg?.showNotification("Echo", { body: notifyLevel() === "discreet" ? t("call.incomingShort") : t("call.groupIncomingNotif", { name: c.from, group: c.peerName }), tag: "echo-call", renotify: true, silent: quietCall(c.convId), icon: "img/icon-192.png" }));
   }
 }
 function groupStatus(c) {
@@ -3254,6 +3262,7 @@ if (inApp) {
   });
   window.echoOpenConv = (id) => { if (client?.convs.some((c) => c.id === id)) go({ name: "chat", id }); };
   updateInfo(); // checks the signature of an update already announced, whatever screen comes first
+  setTimeout(tellAppNotify, 2000); // the notification choices, for when the page is not running
 }
 async function disablePush() {
   if (inApp) { try { window.EchoPush.unregister(); } catch {} }
@@ -3261,11 +3270,17 @@ async function disablePush() {
   if (client.pushTarget) await client.setPushTarget(null);
   ui.pushState = null;
 }
+// What a message's notification shows (Settings → Notifications): "full" who and what, "sender" who
+// only, "discreet" neither who nor which group, "none" nothing. A muted conversation shows nothing.
+const notifyLevel = () => client.prefs.notifyLevel || "full";
 async function notify(conv, m) {
   if (!canNotify || !client.prefs.notify || Notification.permission !== "granted" || document.visibilityState === "visible") return;
-  const title = conv.kind === "group" ? (m.mentionsMe ? t("mention.notify", { name: m.sender, group: conv.name }) : `${m.sender} · ${conv.name}`) : convTitle(conv);
-  const body = client.prefs.preview ? (m.file ? snippet(m) : m.text) : t("notify.newMessage");
-  const opts = { body, tag: conv.id, renotify: true, icon: "img/icon-192.png", badge: "img/badge-96.png", data: { conv: conv.id } };
+  const level = notifyLevel();
+  if (level === "none" || client.isMuted(conv)) return;
+  const who = conv.kind === "group" ? (m.mentionsMe ? t("mention.notify", { name: m.sender, group: conv.name }) : `${m.sender} · ${conv.name}`) : convTitle(conv);
+  const title = level === "discreet" ? "Echo" : who;
+  const body = level === "full" ? (m.file ? snippet(m) : m.text) : t("notify.newMessage");
+  const opts = { body, tag: level === "discreet" ? "echo-message" : conv.id, renotify: true, icon: "img/icon-192.png", badge: "img/badge-96.png", data: { conv: conv.id } };
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
     if (reg) return reg.showNotification(title, opts);
@@ -3298,8 +3313,38 @@ function prefsCard() {
       async (on, el) => { if (on) { el.checked = await enableNotifications(); if (!el.checked) notices.push(t("settings.notifDenied")); } else { await client.setPrefs({ notify: false }); await disablePush(); } render(); }) : null,
     canNotify && p.notify && ui.pushState ? h("p", { class: "hint" }, t(`settings.push.${ui.pushState}`)) : null,
     inApp && p.notify && ui.pushState === "noDistributor" ? h("a", { class: "button", href: "market://details?id=io.heckel.ntfy" }, t("settings.push.installNtfy")) : null,
-    canNotify ? toggle("p-preview", t("settings.preview"), t("settings.previewHint"), p.preview, (on) => client.setPrefs({ preview: on })) : null,
+    canNotify && p.notify ? notifyChoices() : null,
     toggle("p-read", t("settings.readReceipts"), t("settings.readReceiptsHint"), p.readReceipts !== false, (on) => client.setPrefs({ readReceipts: on })));
+}
+
+// Notifications in detail: what a message shows, the lock screen (Android app), calls.
+function choices(label, name, options, current, onPick) {
+  return h("div", { class: "choices-block" },
+    h("p", { class: "choices-label", id: `lbl-${name}` }, label),
+    h("div", { class: "choices", role: "radiogroup", "aria-labelledby": `lbl-${name}` }, options.map(([value, text, hint]) =>
+      h("button", { type: "button", role: "radio", class: "choice", "aria-checked": value === current ? "true" : "false",
+        onclick: async () => { await onPick(value); render(); } },
+        h("span", { class: "dot", "aria-hidden": "true" }),
+        h("span", { class: "choice-text" }, h("span", {}, text), hint ? h("span", { class: "choice-hint" }, hint) : null)))));
+}
+function notifyChoices() {
+  const p = client.prefs;
+  const set = async (patch) => { await client.setPrefs(patch); tellAppNotify(); };
+  return h("div", { class: "notify-choices" },
+    choices(t("settings.notifShow"), "level", ["full", "sender", "discreet", "none"].map((v) => [v, t(`notif.${v}`), t(`notif.${v}Hint`)]), notifyLevel(), (v) => set({ notifyLevel: v })),
+    inApp ? choices(t("settings.notifLock"), "lock", ["same", "discreet", "none"].map((v) => [v, t(`lock.${v}`), t(`lock.${v}Hint`)]), p.lockLevel || "same", (v) => set({ lockLevel: v })) : null,
+    window.RTCPeerConnection ? choices(t("settings.notifCalls"), "calls", (inApp ? ["fullscreen", "notify", "silent", "open"] : ["ring", "silent"]).map((v) => [v, t(`callMode.${v}`), t(`callMode.${v}Hint`)]),
+      callMode(), (v) => set({ callMode: v })) : null,
+    inApp ? h("button", { type: "button", class: "text", onclick: () => { try { window.EchoNotify?.sounds(); } catch {} } }, icon("volume-2", "inline"), t("settings.notifSounds")) : null,
+    inApp ? h("p", { class: "hint" }, t("settings.notifClosed")) : null);
+}
+const callMode = () => { const m = client.prefs.callMode || (inApp ? "fullscreen" : "ring"); return !inApp && m !== "silent" ? "ring" : m; };
+// A call that must not ring here: calls set to silent, or a muted conversation.
+const quietCall = (convId) => callMode() === "silent" || client.isMuted(client.convs.find((c) => c.id === convId));
+// The Android app decides by itself while the page is not running: it gets these three choices.
+function tellAppNotify() {
+  if (!inApp || !window.EchoNotify) return;
+  try { window.EchoNotify.prefs(client.prefs.notify ? notifyLevel() : "none", client.prefs.lockLevel || "same", callMode()); } catch {}
 }
 
 // The ringtone for incoming calls (each one plays when chosen).
@@ -3314,18 +3359,31 @@ function ringtoneCard() {
         icon(name === cur ? "volume-2" : "play"), t(`ring.${name}`)))));
 }
 
-// Tor mode: every connection goes to onion relays only. Meant for Tor Browser.
+// Files, photos and voice messages are off in Tor mode, except when every request goes through Tor
+// (the Android app with Tor inside).
+const filesOffTor = () => client.tor && !client.torProxied;
+// Tor mode: every connection goes to onion relays only. In the Android app, Tor runs inside Echo and the
+// whole page goes through it; in a browser, it is meant for Tor Browser.
 function torCard() {
   const on = client.tor;
+  const app = inApp && !!window.EchoTor;
+  const k = (key) => (app ? key.replace("tor.", "tor.app.") : key);
   return h("section", { class: "card" },
     h("p", { class: "section-title" }, icon("shield", "inline"), t("tor.title")),
-    h("p", {}, on ? t("tor.isOn") : t("tor.explain")),
-    h("ul", { class: "plain strict-list" }, h("li", {}, t("tor.point1")), h("li", {}, t("tor.point2")), h("li", {}, t("tor.point3"))),
+    h("p", {}, on ? t(k("tor.isOn")) : t(k("tor.explain"))),
+    h("ul", { class: "plain strict-list" }, h("li", {}, t(k("tor.point1"))), h("li", {}, t(k("tor.point2"))), h("li", {}, t(k("tor.point3")))),
     h("button", { class: on ? "danger-btn" : "", onclick: async () => {
       if (!confirm(on ? t("tor.confirmOff") : t("tor.confirmOn"))) return;
       await client.setPrefs({ tor: !on });
-      location.reload();
+      if (app) window.EchoTor.mode(!on); // the app starts or stops Tor, then reloads the page
+      else location.reload();
     } }, on ? t("tor.turnOff") : t("tor.turnOn")));
+}
+// The Android app keeps its own copy of the choice (it must start Tor before the page loads): in step.
+function syncAppTor() {
+  if (!inApp || !window.EchoTor || !client) return;
+  if (client.tor && !globalThis.OC_TOR_PROXIED) window.EchoTor.mode(true);
+  else if (!client.tor && globalThis.OC_TOR_PROXIED) window.EchoTor.mode(false);
 }
 
 // Language of the interface: saved with the other preferences (encrypted store), applied at once.
@@ -3391,7 +3449,8 @@ async function start() {
   client.t = t; // notices and chat lines from the protocol client, in the interface language
   client.onBook = onBookFromLink;
   client.onErase = onErase;
-  calls = new Calls(client, { onChange: () => { renderCall(); render(); tellAppCall(); }, onLine: (id, key, params) => client.addCallLine(id, key, params), t });
+  calls = new Calls(client, { onChange: () => { renderCall(); render(); tellAppCall(); }, onLine: (id, key, params) => client.addCallLine(id, key, params), quiet: quietCall,
+    onNotice: (key, params) => { const n = t(key, params); if (!notices.includes(n)) notices = [...notices, n].slice(-4); render(); }, t });
   if (globalThis.OC_TEST_RELAY || globalThis.OC_DEBUG_HOOK) window.__echo = { client, calls }; // tests and remote debugging only (set before the page loads)
   // Countdowns of ephemeral messages on the open conversation: refreshed every 5 s.
   setInterval(() => {
@@ -3403,6 +3462,7 @@ async function start() {
   });
   wide.addEventListener("change", () => render());
   await client.init();
+  syncAppTor(); // only now does the client know whether Tor mode is on
   setClock(client.prefs.clock);
   setRegion(client.prefs.region);
   // The service worker shows the wake-up notification in the interface language.

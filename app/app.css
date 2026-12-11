@@ -731,3 +731,15 @@ button.sender { background: none; min-height: 0; border-radius: var(--radius-s, 
 .pick.photo-pick img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
 .pick.photo-pick .i { width: 1.35rem; height: 1.35rem; }
 .avatar-picks .pick.photo-pick.on { box-shadow: none; outline: 2px solid var(--primary); outline-offset: 2px; } /* the photo covers an inset ring */
+
+/* Notification choices (Settings): one radio list per question, the current one highlighted. */
+.choices-block { margin: var(--space-3) 0; }
+.choices-label { font-weight: 600; margin-bottom: var(--space-2); }
+.choices { display: flex; flex-direction: column; gap: var(--space-1); }
+.choice { display: flex; align-items: flex-start; gap: var(--space-3); width: 100%; min-height: 0; padding: var(--space-3); text-align: left; border-radius: var(--radius-m); background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line); font-weight: 400; }
+.choice[aria-checked="true"] { background: var(--primary-soft); color: var(--on-primary-soft); box-shadow: 0 0 0 2px var(--primary); }
+.choice .dot { flex: none; width: 1.1rem; height: 1.1rem; margin-top: 0.15rem; border-radius: 50%; box-shadow: inset 0 0 0 2px currentColor; }
+.choice[aria-checked="true"] .dot { background: radial-gradient(circle, var(--primary) 0 40%, transparent 45%); box-shadow: inset 0 0 0 2px var(--primary); }
+.choice-text { display: flex; flex-direction: column; gap: 2px; }
+.choice-hint { font-size: var(--fs-body-s); opacity: 0.75; }
+.muted-mark { margin-left: var(--space-1); opacity: 0.6; }

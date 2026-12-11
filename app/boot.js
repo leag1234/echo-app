@@ -274,6 +274,29 @@ async function bootAndroid() {
   // Calls (CallService.java): the page's call state, and "Hang up" from the call notification.
   window.EchoCallEvent = (type) => window.dispatchEvent(new CustomEvent("echo-call", { detail: { type } }));
   window.EchoCall = { state: (s, video) => A.callState(String(s), !!video) };
+  // Tor mode (EchoTor.java): Tor inside the app; "proxied" once every request of this page goes through it.
+  window.EchoTor = { mode: (on) => A.torMode(!!on) };
+  try { window.OC_TOR_PROXIED = typeof A.torState === "function" && A.torState() === "proxied"; } catch {}
+  // Onion relays: the WebView refuses onion addresses, so in Tor mode the app opens these WebSockets
+  // itself, through Tor (OnionSocket.java); nostr.js uses this for ws://….onion only.
+  if (window.OC_TOR_PROXIED && typeof A.wsOpen === "function") {
+    const socks = new Map();
+    let next = 1;
+    window.EchoWsEvent = (id, type, data) => {
+      const s = socks.get(id);
+      if (!s) return;
+      if (type === "open") { s.readyState = 1; s.onopen?.({}); }
+      else if (type === "text") s.onmessage?.({ data });
+      else { s.readyState = 3; socks.delete(id); s.onerror?.({}); s.onclose?.({}); }
+    };
+    window.OC_ONION_WS = class {
+      constructor(url) { this.readyState = 0; this.id = next++; socks.set(this.id, this); A.wsOpen(this.id, String(url)); }
+      send(text) { if (this.readyState === 1) A.wsSend(this.id, String(text)); }
+      close() { if (this.readyState === 3) return; this.readyState = 3; socks.delete(this.id); A.wsClose(this.id); setTimeout(() => this.onclose?.({}), 0); }
+    };
+  }
+  // Notification choices (Settings), for when the page is not running; Android's own sound settings.
+  window.EchoNotify = { prefs: (level, lock, call) => A.notifyPrefs(String(level), String(lock), String(call)), sounds: () => A.notificationSettings() };
   window.OC_APP = "android";
   try {
     // The code hash, as the service worker computes it on the web: SHA-256 of manifest.json.

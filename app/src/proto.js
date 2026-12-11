@@ -621,12 +621,17 @@ export class Client {
     }
     // Tor mode: the onion relays and nothing else (conversations started outside Tor mode wait).
     this.tor = this.prefs.tor === true;
+    // In the Android app, Tor mode sends every request of the page through Tor (EchoTor.java): files can
+    // then go to the file servers through Tor too. In Tor Browser as well, but there Echo cannot tell.
+    this.torProxied = this.tor && globalThis.OC_TOR_PROXIED === true;
     const relays = this.tor ? new Set(ONION_RELAYS)
       : new Set([...DEFAULT_RELAYS, ...this.convs.flatMap((c) => c.relays || []), ...this.joins.flatMap((j) => j.relays)].filter((u) => !u.endsWith(".onion")));
     this.pool = new Pool([...relays], {
       onEvent: (evt) => this.enqueue(() => this.onEvent(evt)),
       onStatus: (s) => this.onRelayStatus?.(s),
     });
+    // Through Tor, a relay's "OK" can take well over 8 s to come back (behind the backlog it sends).
+    if (this.tor) this.pool.okTimeoutMs = 45000;
     // Moved to the Echo app (transfer.js): this copy stays still, the app goes on with the same keys.
     this.moved = (await this.store.get("transfer")) || null;
     if (this.isMoved()) return;
@@ -1604,6 +1609,17 @@ export class Client {
     });
   }
   // Archived: out of the list of conversations (under "Archived"), back in it with a new message.
+  // Notifications muted for a conversation (on this device only): until a time, or always (until: null).
+  // Neither messages nor calls notify or ring; they still arrive.
+  async setMuted(convId, until) {
+    const conv = this.convs.find((c) => c.id === convId);
+    if (!conv) return;
+    if (until === undefined) delete conv.muted; else conv.muted = { until };
+    await this.save();
+  }
+  isMuted(conv) {
+    return !!conv?.muted && (conv.muted.until == null || conv.muted.until > Date.now());
+  }
   async setArchived(convId, on) {
     const conv = this.convs.find((c) => c.id === convId);
     if (!conv || !!conv.archived === !!on) return;
@@ -1909,7 +1925,7 @@ export class Client {
 
   // --- incoming events ---------------------------------------------------------------------
   // Big events can go through file servers (not in Tor mode; tests can turn it off with blobsOff).
-  canBlob() { return !this.tor && !this.blobsOff; }
+  canBlob() { return (!this.tor || this.torProxied) && !this.blobsOff; }
   // An event whose content is too big for the relays: stored as a file, the event points to it.
   async bigEvent(params) {
     if (params.content.length > INLINE_MAX && this.canBlob()) {
@@ -1922,7 +1938,7 @@ export class Client {
     if (!evt.content.startsWith(BLOB_PREFIX)) return evt;
     let meta;
     try { meta = cleanFile({ ...JSON.parse(evt.content.slice(BLOB_PREFIX.length)), name: "event", mime: "application/octet-stream" }); } catch { return null; }
-    if (!meta || meta.size > 4 * 1048576 || this.tor) return null; // a big commit or Welcome: well under 4 MB
+    if (!meta || meta.size > 4 * 1048576 || (this.tor && !this.torProxied)) return null; // a big commit or Welcome: well under 4 MB
     // A relay can send any number of these (each a download): at most 30 in 10 minutes; the others come
     // again later (not marked as seen).
     const now = Date.now();
@@ -2856,7 +2872,7 @@ export class Client {
   // with its key. `prepared` = { bytes, name, mime, w, h, thumb } from media.prepareFile().
   async sendFile(convId, prepared, caption = "") {
     const conv = this.convs.find((c) => c.id === convId);
-    if (this.tor) { this.onNotice(this.t("tor.filesOff")); return; }
+    if (this.tor && !this.torProxied) { this.onNotice(this.t("tor.filesOff")); return; }
     const { bytes, ...info } = prepared; // info.preview: a blob: URL of the photo, shown while it uploads
     const local = { id: newId(), from: "me", ts: Date.now(), text: caption, file: { ...info, size: bytes.length }, status: "uploading" };
     conv.messages.push(local); // on screen at once, even while other work waits in the queue

@@ -52,7 +52,9 @@ class Relay {
     this.pool.status();
     let ws;
     try {
-      ws = new WebSocket(testRoute(this.url) || this.url);
+      const route = testRoute(this.url);
+      // Android app in Tor mode: onion relays through the app's own socket (boot.js, OnionSocket.java).
+      ws = !route && globalThis.OC_ONION_WS && this.url.endsWith(".onion") ? new globalThis.OC_ONION_WS(this.url) : new WebSocket(route || this.url);
     } catch (e) {
       this.lastError = String(e);
       return this.retry();
@@ -121,7 +123,7 @@ class Relay {
     }
   }
 
-  publish(evt, timeoutMs = 8000) {
+  publish(evt, timeoutMs = this.pool.okTimeoutMs ?? 8000) {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingOk.delete(evt.id);
