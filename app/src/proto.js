@@ -407,6 +407,15 @@ function cleanPayloadOf(m, now) {
   if (m.t === "group-invite") {
     try { return { id: m.id, ts, t: m.t, inv: validateInvite(m.inv), g: nameStr(m.g, 60) || tr("default.group") }; } catch { return null; }
   }
+  // A private invitation inside a group, sealed for each device (leaf) of one person; asked again when
+  // it was sealed for a key the device no longer has. See dmInvite.
+  if (m.t === "dm-invite" || m.t === "dm-stale") {
+    if (!/^[0-9a-f]{16}$/.test(m.to) || !/^[0-9a-f]{12}$/.test(m.i)) return null;
+    if (m.t === "dm-stale") return { id: m.id, ts, t: m.t, to: m.to, i: m.i };
+    const b = Array.isArray(m.b) ? m.b.slice(0, 10).filter((x) => x && Number.isInteger(x.l) && x.l >= 0 && x.l < 100000
+      && typeof x.e === "string" && x.e.length < 3000 && typeof x.c === "string" && x.c.length < 3000) : [];
+    return b.length ? { id: m.id, ts, t: m.t, to: m.to, i: m.i, b: b.map((x) => ({ l: x.l, e: x.e, c: x.c })) } : null;
+  }
   if (m.t === "file") {
     const file = cleanFile(m.file);
     return file ? { id: m.id, ts, t: m.t, file, text: str(m.text, 4000) || "", re: cleanRef(m.re) || undefined, fw: m.fw === true || undefined } : null;
@@ -571,6 +580,9 @@ function leafName(leaf) {
 }
 // Leaves with their index and person. A device shows its owner's name, never one of its own choosing.
 // Names are chosen by each person, so duplicates get a key suffix.
+// Context of a private invitation's seal: the group, the sender's leaf and the recipient's (signature keys,
+// 16 hex): a sealed box cannot be replayed from another member or for another device.
+const dmInfo = (gid, from, to) => te.encode(`oc/v1/dm-invite|${gid}|${from}|${to}`);
 function memberList(state) {
   const leaves = [];
   state.ratchetTree.forEach((node, i) => { if (i % 2 === 0 && node?.nodeType === 1) leaves.push({ index: i / 2, leaf: node.leaf }); });
@@ -1404,7 +1416,7 @@ export class Client {
       if (typeof e.kp !== "string" || typeof e.priv !== "string" || link.pending.some((x) => x.groupId === e.groupId)) continue;
       if (this.convs.some((c) => c.tag === e.tag)) continue; // already here
       const messages = (Array.isArray(e.messages) ? e.messages : []).filter((m) => m && typeof m === "object" && typeof m.id === "string" && Number.isFinite(m.ts))
-        .map((m) => ({ ...cleanArchived(m), kind: ["system", "group-invite"].includes(m.kind) ? "system" : undefined, ...cleanSysKey(m) }))
+        .map((m) => ({ ...cleanArchived(m), kind: ["system", "group-invite", "dm-invite"].includes(m.kind) ? "system" : undefined, ...cleanSysKey(m) }))
         .map((m) => (m.kind === "system" && typeof m.text !== "string" && !m.key ? { ...m, key: "system.groupInviteArchived", params: {}, text: this.t("system.groupInviteArchived") } : m));
       link.pending.push({
         groupId: e.groupId, creator: e.creator, kind: e.kind, name: nameStr(e.name, 60), tag: e.tag, peerName: nameStr(e.peerName, 40), label: nameStr(e.label, 60),
@@ -2467,6 +2479,84 @@ export class Client {
     });
   }
 
+  // --- a private conversation with a group member -------------------------------------------------
+  // Echo uses another key in every conversation: it cannot tell that a group member is someone this
+  // device already talks to, nor reach them outside the group. "Write privately" from a member's page
+  // makes a 1:1 invitation (as for a link: zero wait when possible) and sends it in the group sealed with
+  // HPKE, in the group's suite, for the encryption key of each of that person's leaves (devices). The
+  // other members see that something went to someone, never what: nobody else can open it, so nobody
+  // else can take the invitation. A leaf's encryption key changes when its owner commits (the creator)
+  // or is rekeyed: a box sealed for an older key cannot be opened, and the recipient asks again
+  // (dm-stale); the sender seals it again for the keys it sees now (3 times at most).
+  async dmInvite(groupConvId, person) {
+    return this.enqueue(async () => {
+      const conv = this.convs.find((c) => c.id === groupConvId);
+      const p = conv?.people?.find((x) => x.person === person);
+      if (!conv || conv.kind !== "group" || conv.removed || conv.left || !p || p.me || p.bot) throw new Error(this.t("error.dmInvite"));
+      const rec = await this._createInvite({ label: p.name });
+      rec.dm = { conv: conv.id, person, group: conv.name, tries: 0 };
+      await this._sendDmInvite(conv, rec);
+      conv.messages.push(this.sysMsg("system.dmInviteSent", { name: p.name }));
+      await this.save();
+      await this.resubscribe();
+      return rec;
+    });
+  }
+  async _sendDmInvite(conv, rec) {
+    const state = this.loadState(conv);
+    // Tests only: seal with the keys of an older state (a recipient whose key changed meanwhile).
+    const keys = this.dmSealStateForTest ? decode(clientStateDecoder, this.dmSealStateForTest) : state;
+    const { impl } = this.csOf(state);
+    const gid = hex(state.groupContext.groupId);
+    const from = hex(getOwnLeafNode(state).signaturePublicKey).slice(0, 16);
+    const plain = te.encode(JSON.stringify({ inv: rec.invite }));
+    const b = [];
+    for (const m of memberList(keys).filter((x) => x.person.slice(0, 16) === rec.dm.person).slice(0, 10)) {
+      const leaf = keys.ratchetTree[m.index * 2].leaf;
+      const { ct, enc } = await impl.hpke.seal(await impl.hpke.importPublicKey(leaf.hpkePublicKey), plain, dmInfo(gid, from, m.key.slice(0, 16)), new Uint8Array());
+      b.push({ l: m.index, e: b64(enc), c: b64(ct) });
+    }
+    if (!b.length) throw new Error(this.t("error.dmInvite"));
+    await this._sendControl(conv, { t: "dm-invite", to: rec.dm.person, i: rec.id, b });
+  }
+  // Receiving: a box for this device is opened with its leaf's private key; the invitation shows as a
+  // card in the group ("X invites you to a private conversation"), seen by this person only.
+  async onDm(conv, sender, m, state) {
+    if (!sender?.person || m.to !== conv.myPerson || sender.person === conv.myPerson) return;
+    if (m.t === "dm-stale") {
+      const rec = this.invites.find((i) => i.id === m.i && i.dm?.conv === conv.id && i.dm.person === sender.person);
+      if (!rec || rec.convId || rec.status !== "pending" || rec.dm.tries >= 3) return;
+      rec.dm.tries++;
+      await this._sendDmInvite(conv, rec);
+      return this.save();
+    }
+    const uid = `${sender.key}:dm${m.i}`;
+    if (conv.messages.some((x) => x.uid === uid)) return; // sealed again for another device of this person
+    const me = conv.memberByIndex?.[conv.myIndex];
+    const box = m.b.find((x) => x.l === conv.myIndex);
+    let inv = null;
+    if (box && me) {
+      try {
+        const { impl } = this.csOf(state);
+        const priv = await impl.hpke.importPrivateKey(state.privatePath.privateKeys[conv.myIndex * 2]);
+        const plain = await impl.hpke.open(priv, unb64(box.e), unb64(box.c), dmInfo(hex(state.groupContext.groupId), sender.key, me.key), new Uint8Array());
+        inv = validateInvite(JSON.parse(td.decode(plain)).inv);
+      } catch { inv = null; }
+    }
+    if (!inv) {
+      // Sealed for a key this device no longer has, or before this device was in the group: asked again
+      // (once per invitation and device).
+      if ((conv.dmAsked || []).includes(uid)) return;
+      conv.dmAsked = [...(conv.dmAsked || []), uid].slice(-50);
+      await this._sendControl(conv, { t: "dm-stale", to: sender.person, i: m.i });
+      return this.save();
+    }
+    if (this.networkMismatch(inv)) return;
+    conv.messages.push({ id: uid, uid, from: "peer", sender: sender.name, ts: m.ts, receivedAt: Date.now(), kind: "dm-invite", inv });
+    await this.save();
+    await this.peekInvite(inv).catch(() => {}); // the hello (zero wait) arrives meanwhile
+  }
+
   loadState(conv) {
     return decode(clientStateDecoder, conv.stateBytes);
   }
@@ -2590,6 +2680,7 @@ export class Client {
       // Strict ("online only"): the relay's timestamp is not authenticated (a relay can sign a stored event
       // again, later); the sender's, inside the encryption, is. Too old: never shown (2 minutes of clock skew).
       if (m.x && now - m.ts > (this.strictDeliveryMs ?? 20000) + 120000) return;
+      if (m.t === "dm-invite" || m.t === "dm-stale") return this.onDm(conv, sender, m, res.newState);
       if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "paid", "pay-close", "loc-update", "strict", "gone", "push", "call", "prof", "rejoin"].includes(m.t)) return this.onMeta(conv, sender, m);
       // Ids are chosen by senders: de-duplicate per sender key, so nobody can shadow someone else's message.
       const uid = `${sender?.key || "?"}:${m.id}`;
@@ -2676,7 +2767,7 @@ export class Client {
     return conv.memberByIndex?.[conv.myIndex]?.key;
   }
   refOf(conv, x) {
-    if (!x || x.kind === "system" || x.kind === "group-invite") return null;
+    if (!x || x.kind === "system" || x.kind === "group-invite" || x.kind === "dm-invite") return null;
     if (x.uid) { const [k, i] = x.uid.split(":"); return { k, i }; }
     if (x.from === "me") return { k: this.myKey(conv), i: x.id };
     if (x.via === "link") return { k: x.vk || conv.memberByIndex?.[0]?.key, i: x.id }; // first message, from the inviter (leaf 0, or vk)
@@ -3125,7 +3216,7 @@ export class Client {
     for (const m of c.messages) if (m.eph && !m.eph.seen && m.from === "peer") { m.eph.seen = Date.now(); started = true; }
     if (started) await this.save();
     for (const m of c.messages) {
-      if (m.from !== "peer" || m.acked === "r" || m.kind === "system" || m.kind === "group-invite") continue;
+      if (m.from !== "peer" || m.acked === "r" || m.kind === "system" || m.kind === "group-invite" || m.kind === "dm-invite") continue;
       const r = this.refOf(c, m);
       if (r?.k) { refs.push(r); m.acked = "r"; }
     }

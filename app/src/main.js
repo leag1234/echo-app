@@ -162,7 +162,7 @@ function confetti() {
   document.body.append(box);
   setTimeout(() => box.remove(), 1900);
 }
-const snippet = (x) => (x?.deleted ? t("chat.deleted") : x?.poll ? x.poll.q : x?.pay ? t("pay.snippet", { amount: fmtMoney(x.pay.amt) }) : x?.loc ? t("loc.title") : x?.file?.voice ? t("voice.message") : x?.file ? (x.file.mime?.startsWith("image/") ? t("chat.photo") : x.file.mime?.startsWith("video/") ? t("chat.video") : x.file.name) : (x?.text || "").slice(0, 90));
+const snippet = (x) => (x?.deleted ? t("chat.deleted") : x?.kind === "dm-invite" ? t("dm.snippet") : x?.poll ? x.poll.q : x?.pay ? t("pay.snippet", { amount: fmtMoney(x.pay.amt) }) : x?.loc ? t("loc.title") : x?.file?.voice ? t("voice.message") : x?.file ? (x.file.mime?.startsWith("image/") ? t("chat.photo") : x.file.mime?.startsWith("video/") ? t("chat.video") : x.file.name) : (x?.text || "").slice(0, 90));
 const snippetIcon = (x) => (x?.poll ? "chart-bar" : x?.pay ? "banknote" : x?.loc ? "map-pin" : x?.file?.voice ? "mic" : x?.file ? (x.file.mime?.startsWith("image/") ? "camera" : x.file.mime?.startsWith("video/") ? "camera" : "paperclip") : null);
 // State that lives across re-renders (the DOM is rebuilt on every change).
 // System lines from proto.js carry a key: shown in the current language (old ones only have text).
@@ -551,6 +551,7 @@ function bubble(m, o = {}) {
     return h("li", { class: "system" }, sysText(m));
   }
   if (m.kind === "group-invite") return renderGroupInviteMsg(m);
+  if (m.kind === "dm-invite") return renderDmInviteMsg(m);
   const conv = o.conv;
   const animate = conv && ui.shown.has(conv.id) && !ui.seen.has(m.id) && !reducedMotion();
   const target = m.re && conv ? client.findByRef(conv, m.re) : null;
@@ -1183,6 +1184,7 @@ function renderSheet() {
   if (!m) { ui.sheet = null; return null; }
   const close = () => { ui.sheet = null; render(); };
   const live = !m.deleted && client.refOf(conv, m);
+  const writer = m.from === "peer" ? memberOf(conv, m) : null; // in a group: who wrote it
   const sent = m.from === "me" && !["uploading", "failed", "link", "queued"].includes(m.status);
   // Our own messages, once sent: text, a caption, a message with buttons (not polls, not locations).
   const editable = live && sent && !m.poll && !m.loc && (m.text || m.file);
@@ -1202,6 +1204,8 @@ function renderSheet() {
     !conv.strict?.active && client.forwardable(m) ? h("button", { type: "button", onclick: () => { ui.sheet = null; ui.fwq = ""; go({ name: "forward", id: conv.id, msg: m.id }); } }, icon("forward"), t("chat.forward")) : null,
     // To another app (the system's share sheet): text only, never from a strict conversation.
     canShare && !conv.strict?.active && client.forwardable(m) && m.text && !m.file ? h("button", { type: "button", onclick: async () => { close(); try { await navigator.share({ text: m.text }); } catch {} } }, icon("share-2"), t("chat.share")) : null,
+    writer && !writer.bot && writer.person !== conv.myPerson && !conv.removed && !conv.left
+      ? h("button", { type: "button", onclick: () => { ui.sheet = null; privateChat(conv, writer.person); } }, icon("lock"), t("dm.writeTo", { name: writer.name })) : null,
     editable ? h("button", { type: "button", onclick: () => { ui.sheet = null; startEditing(conv, m); } }, icon("pencil"), t("chat.edit")) : null,
     deletable ? h("button", { type: "button", class: "danger", onclick: () => { ui.sheet.del = true; ui.sheetAt = Date.now(); render(); } }, icon("trash-2"), t("chat.delete")) : null,
     h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")));
@@ -1227,7 +1231,7 @@ function stopEditing() {
 function messageList(items, opts = {}) {
   const out = [];
   let prevDay = null;
-  const groupable = (x) => x && !x.nodeType && x.kind !== "system" && x.kind !== "group-invite";
+  const groupable = (x) => x && !x.nodeType && x.kind !== "system" && x.kind !== "group-invite" && x.kind !== "dm-invite";
   const together = (a, b) => groupable(a) && groupable(b) && a.from === b.from && a.sender === b.sender && Math.abs(b.ts - a.ts) < 5 * 60000 && sameDay(a.ts, b.ts);
   items.forEach((m, i) => {
     if (m.nodeType) { out.push(m); return; }
@@ -1568,6 +1572,7 @@ function renderHome({ archived = false } = {}) {
     const who = c.kind === "group" && m.from === "peer" ? t("home.senderPrefix", { name: m.sender }) : "";
     const tick = m.from === "me" && m.status !== "other-device" ? h("span", { class: `ticks${m.delivery === "r" ? " read" : ""}` }, icon(m.delivery ? "check-check" : "check")) : null;
     if (m.kind === "group-invite") return [tick, t("home.groupInvitePreview", { group: m.g })];
+    if (m.kind === "dm-invite") return [who, icon("lock", "inline"), t("dm.snippet")];
     const ic = snippetIcon(m);
     return [tick, who, ic ? icon(ic, "inline") : null, m.file || m.poll || m.loc || m.pay ? snippet(m) : m.text];
   };
@@ -1612,7 +1617,8 @@ function renderHome({ archived = false } = {}) {
         avatar(i.label, null, { pending: true }),
         h("span", { class: "row-main" },
           h("span", { class: "row-top" }, h("span", { class: "row-title" }, i.label || t("default.invitation")), h("span", { class: "row-time" }, fmtWhen(i.created))),
-          i.linkSent === false ? h("span", { class: "row-sub warn" }, icon("triangle-alert", "inline"), t("pending.notSentTitle"))
+          i.dm ? h("span", { class: "row-sub" }, icon("lock", "inline"), t("dm.waiting", { group: i.dm.group }))
+          : i.linkSent === false ? h("span", { class: "row-sub warn" }, icon("triangle-alert", "inline"), t("pending.notSentTitle"))
             : h("span", { class: "row-sub" }, icon("clock", "inline"), t("home.notOpened")))))),
       waiting.map((j) => h("li", {}, h("button", { class: "row muted", onclick: () => go({ name: "join", joinId: j.id }) },
         avatar(j.inviterName, j.hello?.a),
@@ -1820,9 +1826,10 @@ function renderPending() {
   return [
     h("header", { class: "bar chat-bar" }, back(),
       h("span", { class: "title-button static" }, avatar(rec.label, null, { small: true }),
-        h("span", { class: "tb-text" }, h("span", { class: "title" }, rec.label), h("span", { class: "hint" }, t(rec.linkSent === false ? "pending.notSentTitle" : "home.notOpened"))))),
+        h("span", { class: "tb-text" }, h("span", { class: "title" }, rec.label), h("span", { class: "hint" }, rec.dm ? t("dm.waiting", { group: rec.dm.group }) : t(rec.linkSent === false ? "pending.notSentTitle" : "home.notOpened"))))),
     messageList([
-      rec.linkSent === false ? null : h("li", { class: "system" }, `${t("pending.notOpened", { name: rec.label })} `, resendLink(rec)),
+      rec.dm ? h("li", { class: "system" }, t("dm.pending", { name: rec.label, group: rec.dm.group }))
+        : rec.linkSent === false ? null : h("li", { class: "system" }, `${t("pending.notOpened", { name: rec.label })} `, resendLink(rec)),
       ...(rec.outbox || []),
       rec.linkSent === false ? notSentCard(rec) : null,
     ].filter(Boolean), { peerLabel: rec.label }),
@@ -1956,10 +1963,17 @@ function renderMember() {
   // Invitations of this group that someone used, not yet tied to a member (made before Echo noted who
   // came in with which): the person says which one this was.
   const unlinked = inv || c.myIndex !== 0 ? [] : client.invites.filter((i) => i.groupConvId === c.id && i.status === "used" && !i.person);
+  const dm = privateRec(c, p.person);
+  const dmOpen = dm?.convId && client.convs.some((x) => x.id === dm.convId);
+  const canDm = !p.me && !p.bot && !c.removed && !c.left;
   return [
     h("header", { class: "bar" }, back({ name: "group", id: c.id })),
     h("div", { class: "details-head" }, avatar(p.name, p.avatar, { huge: true }), h("h1", { class: "t-title-l" }, p.name),
       h("p", { class: "t-body-s muted" }, t("member.of", { group: c.name }))),
+    canDm || dmOpen ? h("section", { class: "card" },
+      h("button", { class: "primary", onclick: (e) => { e.currentTarget.disabled = true; privateChat(c, p.person); } },
+        icon("lock"), dmOpen ? t("dm.open") : dm?.status === "pending" ? t("dm.seeInvite") : t("dm.write")),
+      h("p", { class: "hint" }, dm?.status === "pending" ? t("dm.sentHint", { name: p.name }) : dmOpen ? null : t("dm.hint", { name: p.name }))) : null,
     inv ? h("section", { class: "card" },
       h("p", { class: "section-title" }, t("member.invitedTitle")),
       h("ul", { class: "plain member-facts" },
@@ -1980,6 +1994,36 @@ function renderMember() {
       })) : null),
   ];
 }
+
+// A private invitation from a group member: shown to its recipient only (sealed for their devices).
+function renderDmInviteMsg(m) {
+  const join = client.joins.find((j) => b64u.enc(j.secret) === m.inv.s);
+  const state = !join ? null : join.status === "joined" ? t("dm.accepted") : join.status === "waiting" ? t("dm.waitingFor", { name: m.sender }) : t("group.inviteRefused");
+  return h("li", { class: "invite-card dm-card" },
+    h("p", {}, icon("lock", "inline"), " ", t("dm.card", { name: m.sender })),
+    h("p", { class: "hint" }, t("dm.cardHint")),
+    state ? h("p", { class: "hint" }, state, join?.status === "joined" ? [" ", h("button", { class: "link", onclick: () => go({ name: "chat", id: join.convId }) }, t("common.open"))] : null)
+      : h("button", { class: "primary", onclick: async (e) => {
+        e.target.disabled = true;
+        try { const j = await client.acceptInvite(m.inv); if (j?.convId) return go({ name: "chat", id: j.convId }); } catch (err) { notices.push(errText(err)); }
+        render();
+      } }, t("dm.accept")));
+}
+// The private conversation with a group member: the one already started from this group, or the
+// invitation waiting for them, or a new private invitation (sealed for that person's devices).
+const privateRec = (conv, person) => client.invites.filter((i) => i.dm?.conv === conv.id && i.dm.person === person).at(-1);
+async function privateChat(conv, person) {
+  const rec = privateRec(conv, person);
+  if (rec?.convId && client.convs.some((c) => c.id === rec.convId)) return go({ name: "chat", id: rec.convId });
+  if (rec && rec.status === "pending") return go({ name: "pending", id: rec.id });
+  // The client's queue logs a failure and gives back nothing: said here.
+  const r = await client.dmInvite(conv.id, person).catch(() => null);
+  if (r?.id) return go({ name: "pending", id: r.id });
+  notices.push(t("error.dmInvite"));
+  render();
+}
+// Who wrote a message in a group (their entry in the member list), or null.
+const memberOf = (conv, m) => (conv?.kind === "group" ? Object.values(conv.memberByIndex || {}).find((x) => m.uid?.startsWith(`${x.key}:`)) : null) || null;
 
 function renderGroupInviteMsg(m) {
   if (m.from === "me") return h("li", { class: "system" }, t("group.inviteSentMsg", { group: m.g }));
@@ -2722,7 +2766,7 @@ function renderContacts() {
         c.verified ? h("span", { class: "verified-tag", title: t("contacts.verified") }, icon("shield-check")) : null);
     })) : null,
     invited.length ? h("p", { class: "section-title" }, t("contacts.invited", { n: invited.length })) : null,
-    invited.length ? h("ul", { class: "list" }, invited.map((i) => row(i.label || t("default.invitation"), t(i.linkSent === false ? "pending.notSentTitle" : "home.notOpened"), avatar(i.label, null, { pending: true }), () => go({ name: "pending", id: i.id })))) : null,
+    invited.length ? h("ul", { class: "list" }, invited.map((i) => row(i.label || t("default.invitation"), i.dm ? t("dm.waiting", { group: i.dm.group }) : t(i.linkSent === false ? "pending.notSentTitle" : "home.notOpened"), avatar(i.label, null, { pending: true }), () => go({ name: "pending", id: i.id })))) : null,
     others.length ? h("p", { class: "section-title" }, t("contacts.notYet", { n: others.length })) : null,
     others.length ? h("ul", { class: "list" }, others.slice(0, MAX).map((p) => row(p.name, [p.tels[0], p.emails[0]].filter(Boolean).join(" · "), avatar(p.name, null),
       () => go(pick ? { name: "write", p, from: here } : { name: "person", p })))) : null,
@@ -3072,7 +3116,7 @@ function render() {
   if (pending && view.name !== "chat" && !(view.name === "join" && view.invite?.s === pending.s)) view = { name: "join", invite: pending };
   const linkOffer = takeLinkFromUrl();
   if (linkOffer && !(view.name === "linkconfirm" && view.offer?.s === linkOffer.s)) view = { name: "linkconfirm", offer: linkOffer };
-  const wallClass = ["chat", "group", "pending", "write"].includes(view.name) ? " wall" : "";
+  let wallClass = ["chat", "group", "pending", "write"].includes(view.name) ? " wall" : "";
   let mainClass = `view-${view.name}${wallClass}`;
   try {
     if (!client.me && !["join", "linknew", "linkconfirm", "handoff", "transferIn"].includes(view.name)) content = androidBrowser && !ui.webOk && !webChosen() ? renderGetApp() : renderOnboarding();
@@ -3080,6 +3124,12 @@ function render() {
     else if (!inApp && client.isMoved()) content = renderMoved();
     else if (needsApp() && view.name !== "linkconfirm" && !(view.name === "join" && view.invite && !client.joins.some((j) => b64u.enc(j.secret) === view.invite.s))) content = renderWall();
     else content = (VIEWS[view.name] || renderHome)();
+    // A view that handed over to another while rendering (an invitation waiting for someone, become a
+    // conversation): the page is named after the one shown.
+    if (mainClass.split(" ")[0] !== `view-${view.name}`) {
+      wallClass = ["chat", "group", "pending", "write"].includes(view.name) ? " wall" : "";
+      mainClass = `view-${view.name}${wallClass}`;
+    }
     // Wide screen: the conversation list stays on the left, the open conversation on the right.
     if (content !== undefined && client.me && wide.matches && SPLIT_VIEWS.includes(view.name)) {
       const right = view.name === "home"

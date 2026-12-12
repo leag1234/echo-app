@@ -203,6 +203,8 @@ fieldset.people legend { font-weight: 600; padding: 0; float: left; width: 100%;
 .chat-bar { padding-bottom: var(--space-2); }
 .title-button { flex: 1; min-width: 0; background: none; color: var(--text); padding: 0 var(--space-2) 0 0; justify-content: flex-start; text-align: left; gap: var(--space-3); font-weight: 400; border-radius: var(--radius-m); }
 .tb-text { display: flex; flex-direction: column; min-width: 0; }
+.title-button.static { display: flex; align-items: center; } /* a waiting invitation: not a button, same layout */
+.title-button.static .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title-button .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title-button .sub { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; }
 .sub-link { color: var(--primary); font-weight: 600; margin-left: 0.2em; }
