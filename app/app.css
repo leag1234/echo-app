@@ -204,7 +204,7 @@ fieldset.people legend { font-weight: 600; padding: 0; float: left; width: 100%;
 .title-button .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title-button .sub { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; }
 .sub-link { color: var(--primary); font-weight: 600; margin-left: 0.2em; }
-.messages { list-style: none; margin: 0 calc(-1 * var(--gutter)); padding: var(--space-2) var(--gutter); flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; min-height: 40vh; overscroll-behavior: contain; }
+.messages { list-style: none; margin: 0 calc(-1 * var(--gutter)); padding: var(--space-2) var(--gutter); flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px; min-height: 40vh; overscroll-behavior: contain; }
 .msg { display: flex; flex-direction: column; max-width: 78%; min-width: 0; }
 .msg > .bubble { max-width: 100%; }
 .msg.first { margin-top: var(--space-2); }
@@ -758,6 +758,14 @@ button.sender { background: none; min-height: 0; border-radius: var(--radius-s, 
 .msg.me .msg-hover { left: auto; right: 100%; margin: 0 0.25rem 0 0; flex-direction: row-reverse; }
 .msg-hover .icon-btn { width: 2.25rem; height: 2.25rem; min-height: 0; color: var(--text-muted); background: color-mix(in srgb, var(--bg) 80%, transparent); }
 @media (hover: hover) and (pointer: fine) { .msg:hover .msg-hover { display: flex; } }
+/* Touch screens: the text of a message is not selectable (a long press opens its actions, which
+   include "Copy"), and a tap in the empty space beside a message opens them too. */
+@media (hover: none) {
+  .msg .bubble { -webkit-user-select: none; user-select: none; }
+  .msg.side-tap::before { content: ""; position: absolute; top: 0; bottom: 0; width: 100vw; }
+  .msg.me.side-tap::before { right: 100%; }
+  .msg.peer.side-tap::before { left: 100%; }
+}
 /* Deleted by its author: what remains is a muted line. */
 .bubble .text.deleted { display: inline-flex; align-items: center; gap: 0.35em; font-style: italic; color: var(--text-muted); }
 .bubble .text.deleted .i { width: 1em; height: 1em; }

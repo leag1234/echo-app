@@ -577,7 +577,9 @@ function bubble(m, o = {}) {
   const cancel = () => { clearTimeout(timer); timer = null; };
   if (actionable) {
     box.addEventListener("contextmenu", (e) => { e.preventDefault(); openSheet(conv, m); });
-    box.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") timer = setTimeout(() => openSheet(conv, m), 450); });
+    // The text is not selectable on a touch screen (the sheet has "Copy"); a selection the browser
+    // starts anyway goes away when the sheet opens.
+    box.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") timer = setTimeout(() => { getSelection()?.removeAllRanges(); openSheet(conv, m); }, 450); });
     for (const ev of ["pointerup", "pointercancel", "pointerleave"]) box.addEventListener(ev, cancel);
   }
   if (reactable) {
@@ -618,8 +620,15 @@ function bubble(m, o = {}) {
   const hover = actionable ? h("span", { class: "msg-hover" },
     reactable ? h("button", { type: "button", class: "icon-btn", "aria-label": t("chat.reply"), title: t("chat.reply"), onclick: () => replyTo(conv, m) }, icon("reply")) : null,
     h("button", { type: "button", class: "icon-btn", "aria-label": t("chat.more"), title: t("chat.more"), onclick: () => openSheet(conv, m) }, icon("ellipsis"))) : null;
-  const li = h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}`, "data-id": m.id },
+  const li = h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}${actionable ? " side-tap" : ""}`, "data-id": m.id },
     reactable ? h("span", { class: "swipe-hint", "aria-hidden": "true" }, icon("reply")) : null, box, reactions, failed, hover);
+  // On a touch screen, a tap in the empty space beside a message opens its actions at once
+  // (the row's ::before covers that space; see .side-tap in app.css).
+  if (actionable) li.addEventListener("click", (e) => {
+    if (e.target !== li) return;
+    const r = li.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right) { buzz(8); openSheet(conv, m); }
+  });
   return li;
 }
 function replyTo(conv, m) {
