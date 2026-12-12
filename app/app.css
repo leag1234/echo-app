@@ -335,6 +335,51 @@ video.att-img { width: min(100%, 18rem); }
 .poll-foot { color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); }
 .poll-foot .link { font-size: var(--fs-label); min-height: 2.75rem; }
 
+/* links in messages, forwarded messages, search */
+.msg-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.msg .bubble .fw { display: flex; align-items: center; gap: var(--space-1); opacity: 0.75; font-style: italic; margin-bottom: var(--space-1); }
+.fw .i { width: 0.9rem; height: 0.9rem; }
+.fw-preview { background: var(--surface); border-radius: var(--radius-m); padding: var(--space-3); margin-bottom: var(--space-3); display: flex; gap: var(--space-2); align-items: center; overflow-wrap: anywhere; }
+.search-field { width: 100%; margin-bottom: var(--space-2); }
+.search-hits mark, .search-sub mark { background: var(--primary-soft); color: var(--on-primary-soft); border-radius: 3px; padding: 0 1px; }
+.link-host { font-weight: 600; overflow-wrap: anywhere; font-size: var(--fs-title-s); padding: 0 var(--space-2); }
+.link-ask .pay-alert { margin: 0 var(--space-2); }
+
+/* payment request card (euros): drawn as a card, like polls */
+.msg:has(.pay) { max-width: min(84%, 26rem); width: 84%; }
+.msg:has(.pay) > .bubble { width: 100%; }
+.msg .bubble:has(.pay) { background: var(--surface); color: var(--text); border-radius: var(--radius-l); padding: var(--space-4); box-shadow: var(--shadow-1); white-space: normal; }
+.msg .bubble:has(.pay) .meta { color: var(--text-muted); }
+.pay { display: flex; flex-direction: column; gap: var(--space-2); }
+.pay-head { display: flex; align-items: center; gap: var(--space-1); color: var(--text-muted); }
+.pay-head .i { width: 1rem; height: 1rem; }
+.pay-amount { font-size: 2rem; line-height: 1.1; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.pay.closed .pay-amount { color: var(--text-muted); }
+.pay.cancel .pay-amount { text-decoration: line-through; }
+.pay-why { overflow-wrap: anywhere; }
+.pay-alert { background: var(--warning-bg); color: var(--on-warning); border-radius: var(--radius-m); padding: var(--space-2) var(--space-3); font-size: var(--fs-body-s); }
+.pay-alert .i { margin-right: var(--space-1); }
+.pay-details { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); margin: var(--space-1) 0; background: var(--surface-2); border-radius: var(--radius-m); padding: var(--space-2) var(--space-3); align-items: center; }
+.pay-details dt { color: var(--text-muted); font-size: var(--fs-label); }
+.pay-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.pay-iban { display: flex; align-items: center; gap: var(--space-1); }
+.pay-iban .num { flex: 1; min-width: 0; font-size: var(--fs-body-s); letter-spacing: 0.02em; }
+.pay-iban .icon-btn { width: 2.75rem; height: 2.75rem; margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) 0; color: var(--text-muted); }
+.pay-iban .icon-btn .i { width: 1.1rem; height: 1.1rem; }
+.pay-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.pay-btn { flex: 1 1 auto; min-height: 2.75rem; background: var(--surface-2); color: var(--text); padding: var(--space-2) var(--space-3); gap: var(--space-1); font-size: var(--fs-body-s); }
+.pay-btn .i { width: 1.1rem; height: 1.1rem; }
+.pay-btn.on { background: var(--primary-soft); color: var(--on-primary-soft); }
+.pay-btn.paid { flex-basis: 100%; }
+.pay-btn.paid.on { background: var(--primary); color: var(--on-primary); }
+.pay-foot { color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); }
+.pay-foot .i { margin-right: var(--space-1); }
+.pay-own { display: flex; gap: var(--space-3); }
+.pay-own .link { font-size: var(--fs-label); min-height: 2.75rem; }
+.pay-qr { display: grid; place-items: center; }
+.pay-qr .qr { width: min(17rem, 80vw); }
+.pay-qr-sum { text-align: center; }
+
 /* location card */
 .msg:has(.loc) { max-width: min(84%, 28rem); width: 84%; }
 .msg:has(.loc) > .bubble, .msg:has(.poll) > .bubble { width: 100%; }

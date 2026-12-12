@@ -1,5 +1,5 @@
 // Echo (OpenContact) web client UI. Plain DOM, no framework, no build step.
-import { Client, decodeInvite, encodeInvite, decodeLinkOffer, b64u, DEFAULT_RELAYS, REACTIONS, isDomain, verifyBotOperator, looksOfficial, EPHEMERAL_TTLS } from "./proto.js";
+import { Client, decodeInvite, encodeInvite, decodeLinkOffer, b64u, DEFAULT_RELAYS, REACTIONS, isDomain, verifyBotOperator, looksOfficial, EPHEMERAL_TTLS, normIban, ibanOk, PAY_MAX_CENTS } from "./proto.js";
 import { openStore } from "./store.js";
 import { prepareFile, MAX_FILE_BYTES, avatarPhoto } from "./media.js";
 import { t, setLang, getLang, detectLang, locale, LANGS, formatLocale, hourCycle, setClock, setRegion, REGIONS } from "./i18n.js";
@@ -162,8 +162,8 @@ function confetti() {
   document.body.append(box);
   setTimeout(() => box.remove(), 1900);
 }
-const snippet = (x) => (x?.deleted ? t("chat.deleted") : x?.poll ? x.poll.q : x?.loc ? t("loc.title") : x?.file?.voice ? t("voice.message") : x?.file ? (x.file.mime?.startsWith("image/") ? t("chat.photo") : x.file.mime?.startsWith("video/") ? t("chat.video") : x.file.name) : (x?.text || "").slice(0, 90));
-const snippetIcon = (x) => (x?.poll ? "chart-bar" : x?.loc ? "map-pin" : x?.file?.voice ? "mic" : x?.file ? (x.file.mime?.startsWith("image/") ? "camera" : x.file.mime?.startsWith("video/") ? "camera" : "paperclip") : null);
+const snippet = (x) => (x?.deleted ? t("chat.deleted") : x?.poll ? x.poll.q : x?.pay ? t("pay.snippet", { amount: fmtMoney(x.pay.amt) }) : x?.loc ? t("loc.title") : x?.file?.voice ? t("voice.message") : x?.file ? (x.file.mime?.startsWith("image/") ? t("chat.photo") : x.file.mime?.startsWith("video/") ? t("chat.video") : x.file.name) : (x?.text || "").slice(0, 90));
+const snippetIcon = (x) => (x?.poll ? "chart-bar" : x?.pay ? "banknote" : x?.loc ? "map-pin" : x?.file?.voice ? "mic" : x?.file ? (x.file.mime?.startsWith("image/") ? "camera" : x.file.mime?.startsWith("video/") ? "camera" : "paperclip") : null);
 // State that lives across re-renders (the DOM is rebuilt on every change).
 // System lines from proto.js carry a key: shown in the current language (old ones only have text).
 const sysText = (m) => (m.key ? t(m.key, m.params) : m.text);
@@ -563,11 +563,12 @@ function bubble(m, o = {}) {
     onclick: (e) => { e.stopPropagation(); e.currentTarget.classList.add("on"); buzz(8); client.press(conv.id, m.id, data); },
   }, label))) : null;
   const content = m.deleted ? [h("span", { class: "text deleted" }, icon("ban"), t(m.from === "me" ? "chat.deletedByYou" : "chat.deleted"))]
-    : m.poll && conv ? [pollView(conv, m)] : m.loc ? [locView(conv, m)]
-    : m.file ? [attachment(m), m.text ? h("span", { class: "caption" }, m.text) : null] : [h("span", { class: "text" }, o.group && conv ? withMentions(conv, m.text) : m.text)];
+    : m.poll && conv ? [pollView(conv, m)] : m.pay && conv ? [payView(conv, m)] : m.loc ? [locView(conv, m)]
+    : m.file ? [attachment(m), m.text ? h("span", { class: "caption" }, linkify(m.text)) : null] : [h("span", { class: "text" }, richText(o.group ? conv : null, m.text))];
   // In a group, the sender's name heads their first bubble (inside it, as in other messaging apps).
   const who = o.group && m.from === "peer" && o.first ? senderName(conv, m) : null;
-  const box = h("div", { class: `bubble${m.file ? " media" : ""}${m.mentionsMe ? " mentions-me" : ""}${m.deleted ? " deleted" : ""}${ui.editing?.msgId === m.id ? " editing" : ""}` }, who, quote, ...content, btns, meta);
+  const fw = m.fw && !m.deleted ? h("span", { class: "fw t-label" }, icon("forward", "inline"), t("chat.forwarded")) : null;
+  const box = h("div", { class: `bubble${m.file ? " media" : ""}${m.mentionsMe ? " mentions-me" : ""}${m.deleted ? " deleted" : ""}${ui.editing?.msgId === m.id ? " editing" : ""}` }, who, fw, quote, ...content, btns, meta);
   // A long press (right click on a computer) opens the message's actions; a deleted message keeps
   // only "Delete for me".
   const actionable = conv && (client.refOf(conv, m) || m.from === "me");
@@ -641,6 +642,57 @@ function withMentions(conv, text) {
   return out;
 }
 
+// Links in a message: http(s) and www. addresses become clickable. No preview is ever fetched (it would
+// tell the site who reads the conversation, and when).
+const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi;
+const countOf = (s, ch) => s.split(ch).length - 1;
+function linkify(text) {
+  if (typeof text !== "string" || !/https?:\/\/|www\./i.test(text)) return [text];
+  const out = [];
+  let last = 0;
+  for (const mt of text.matchAll(URL_RE)) {
+    let u = mt[0];
+    // Punctuation after an address belongs to the sentence; a closing bracket only if it opens nowhere.
+    while (/[.,;:!?'"»”’)\]}*]$/.test(u)) {
+      const ch = u.at(-1);
+      if (ch === ")" && countOf(u, "(") >= countOf(u, ")")) break;
+      if (ch === "]" && countOf(u, "[") >= countOf(u, "]")) break;
+      u = u.slice(0, -1);
+    }
+    let url;
+    try { url = new URL(/^www\./i.test(u) ? `https://${u}` : u); } catch { continue; }
+    if (!/^https?:$/.test(url.protocol) || !url.hostname.includes(".")) continue;
+    out.push(text.slice(last, mt.index), h("a", { class: "msg-link", href: url.href, target: "_blank", rel: "noopener noreferrer nofollow", onclick: (e) => openLink(e, url) }, u));
+    last = mt.index + u.length;
+  }
+  out.push(text.slice(last));
+  return out;
+}
+const richText = (conv, text) => [conv ? withMentions(conv, text) : text].flat().flatMap((p) => (typeof p === "string" ? linkify(p) : [p]));
+// An Echo link opens here. A name written with letters of other alphabets (which can imitate a known
+// site: "аpple.com" with a Cyrillic "а") and, in Tor mode, any link (the site would see this address) ask first.
+function openLink(e, url) {
+  e.stopPropagation();
+  const frag = url.host === location.host || url.hostname === "elixirecho.org" ? echoFragment(url.hash) : null;
+  if (frag) { e.preventDefault(); view = { name: "home" }; location.hash = frag; return; }
+  const idn = url.hostname.split(".").some((l) => l.startsWith("xn--"));
+  if (idn || client.tor) { e.preventDefault(); ui.linkAsk = { href: url.href, host: url.hostname, idn, tor: client.tor }; render(); }
+}
+function renderLinkAsk() {
+  const a = ui.linkAsk;
+  if (!a) return null;
+  const close = () => { ui.linkAsk = null; render(); };
+  const openIt = () => { h("a", { href: a.href, target: "_blank", rel: "noopener noreferrer nofollow" }).click(); close(); };
+  return h("div", { class: "sheet-backdrop", onclick: (e) => { if (e.target === e.currentTarget) close(); } },
+    h("div", { class: "sheet link-ask", role: "dialog", "aria-label": t("url.title") },
+      h("p", { class: "sheet-preview" }, t("url.title")),
+      h("p", { class: "link-host" }, a.host),
+      a.idn ? h("p", { class: "pay-alert" }, icon("triangle-alert", "inline"), t("url.idn")) : null,
+      a.tor ? h("p", { class: "sheet-note" }, icon("shield", "inline"), t("url.tor")) : null,
+      h("button", { type: "button", onclick: openIt }, icon("external-link"), t("url.open")),
+      h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel"))));
+}
+
 // The sender's name above their messages in a group: a tap opens their page.
 function senderName(conv, m) {
   const who = conv ? Object.values(conv.memberByIndex || {}).find((x) => m.uid?.startsWith(`${x.key}:`)) : null;
@@ -695,6 +747,67 @@ function pollView(conv, m) {
       ? (winners.length === 1 ? t("poll.closedWon", { option: winners[0] }) : t("poll.closed"))
       : [t("poll.voters", { n: voters }), " · ", t("poll.visible")],
       m.from === "me" && !m.uid && !p.closed ? h("button", { type: "button", class: "link", onclick: (e) => { e.stopPropagation(); client.closePoll(conv.id, m.id); } }, t("poll.close")) : null));
+}
+
+// --- payment requests (euros) ------------------------------------------------------------------
+const fmtMoney = (cents) => new Intl.NumberFormat(formatLocale(), { style: "currency", currency: "EUR" }).format(cents / 100);
+const groupIban = (iban) => iban.replace(/(.{4})(?=.)/g, "$1 ");
+// "12", "12,5", "12.50", "1 234,56", "1.234,56", "1,234.56" → cents; null if not an amount.
+function parseCents(v) {
+  let s = String(v || "").replace(/[\s\u00A0\u202F€]/g, "");
+  if (!/^\d[\d.,]*$/.test(s)) return null;
+  const last = Math.max(s.lastIndexOf(","), s.lastIndexOf("."));
+  const dec = last >= 0 && s.length - last - 1 <= 2 ? s.slice(last + 1) : "";
+  const int = (last >= 0 && s.length - last - 1 <= 2 ? s.slice(0, last) : s).replace(/[.,]/g, "");
+  if (!/^\d+$/.test(int) || int.length > 9) return null;
+  const c = Number(int) * 100 + Number(dec.padEnd(2, "0") || 0);
+  return c >= 1 && c <= PAY_MAX_CENTS ? c : null;
+}
+// The EPC QR code ("girocode", SEPA credit transfer, EPC069-12 v2): banking apps fill in the transfer.
+function epcText(p) {
+  const amount = `EUR${Math.floor(p.amt / 100)}.${String(p.amt % 100).padStart(2, "0")}`;
+  const lines = ["BCD", "002", "1", "SCT", "", p.name, p.iban, amount, "", "", p.why || ""];
+  while (lines.at(-1) === "") lines.pop();
+  return lines.join("\n");
+}
+const copyText = async (text, btn) => {
+  try { await navigator.clipboard.writeText(text); } catch { return; }
+  buzz(8);
+  if (btn) { const was = btn.textContent; btn.textContent = t("pay.copied"); btn.classList.add("on"); setTimeout(() => { btn.textContent = was; btn.classList.remove("on"); }, 1500); }
+};
+// A request card. The payer copies the details or scans the QR code from another device, pays in their
+// own banking app, then may say "I paid" (their word: Echo sees no bank). The requester settles or cancels.
+function payView(conv, m) {
+  const p = m.pay;
+  const mineReq = m.from === "me";
+  // Who else said they paid (this device's own word is on its button).
+  const paidBy = Object.keys(p.paid || {}).filter((k) => k !== conv.myPerson);
+  const iPaid = !!p.paid?.[conv.myPerson];
+  const names = paidBy.map((k) => Object.values(conv.memberByIndex || {}).find((x) => x.person === k)?.name || "?");
+  const stop = (fn) => (e) => { e.stopPropagation(); fn(e); };
+  const line = (label, value) => t("pay.copyLine", { label, value });
+  const all = [line(t("pay.payee"), p.name), line("IBAN", groupIban(p.iban)), line(t("pay.amountLabel"), fmtMoney(p.amt)), p.why ? line(t("pay.reason"), p.why) : null].filter(Boolean).join("\n");
+  return h("div", { class: `pay${p.st ? ` closed ${p.st}` : ""}` },
+    h("p", { class: "pay-head t-label" }, icon("banknote"), mineReq ? t("pay.fromMe") : t("pay.from", { name: m.sender })),
+    h("p", { class: "pay-amount" }, fmtMoney(p.amt)),
+    p.why ? h("p", { class: "pay-why" }, p.why) : null,
+    p.changed && !p.st ? h("p", { class: "pay-alert", role: "alert" }, icon("triangle-alert", "inline"), t("pay.changed", { name: m.sender, last: p.changed })) : null,
+    h("dl", { class: "pay-details" },
+      h("dt", {}, t("pay.payee")), h("dd", {}, p.name),
+      h("dt", {}, "IBAN"), h("dd", { class: "pay-iban" }, h("span", { class: "num" }, groupIban(p.iban)),
+        h("button", { type: "button", class: "icon-btn small", "aria-label": t("pay.copyIban"), title: t("pay.copyIban"), onclick: stop((e) => copyText(p.iban, null)) }, icon("copy")))),
+    p.st ? null : h("div", { class: "pay-actions" },
+      h("button", { type: "button", class: "pay-btn", onclick: stop((e) => copyText(all, e.currentTarget)) }, t("pay.copyAll")),
+      h("button", { type: "button", class: "pay-btn", onclick: stop(() => { ui.panel = { kind: "payqr", convId: conv.id, msgId: m.id }; render(); }) }, icon("qr-code"), t("pay.qr")),
+      mineReq ? null : h("button", { type: "button", class: `pay-btn paid${iPaid ? " on" : ""}`, "aria-pressed": iPaid ? "true" : "false",
+        onclick: stop(() => { buzz(8); client.markPaid(conv.id, m.id, !iPaid); }) }, icon("check"), t(iPaid ? "pay.youPaid" : "pay.iPaid"))),
+    h("p", { class: "pay-foot t-label" },
+      p.st === "done" ? [icon("check-check", "inline"), t("pay.settled")] : p.st === "cancel" ? t("pay.cancelled")
+        : paidBy.length ? (conv.kind === "group" ? t("pay.paidBy", { n: paidBy.length, names: names.join(", ") }) : t("pay.paidOne", { name: names[0] }))
+        : t("pay.safe"),
+      mineReq && !m.uid && !p.st ? h("span", { class: "pay-own" },
+        h("button", { type: "button", class: "link", onclick: stop(() => client.closePay(conv.id, m.id, "done")) }, t("pay.markSettled")),
+        h("button", { type: "button", class: "link danger", onclick: stop(() => client.closePay(conv.id, m.id, "cancel")) }, t("pay.cancel"))) : null));
 }
 
 // A shared position: no map tiles are loaded (they would tell a map server where you are); the
@@ -903,6 +1016,7 @@ function renderPanel() {
         filesOffTor() ? null : tile("file", t("attach.document"), () => pick("")),
         tile("chart-bar", t("attach.poll"), () => open("poll", { n: 2 })),
         tile("map-pin", t("attach.location"), () => open("location")),
+        tile("banknote", t("attach.pay"), () => open("pay")),
         tile("calendar-clock", t("attach.later"), () => open("later", { text: document.getElementById("msg")?.value.trim() || "" }))),
     ];
   } else if (p.kind === "poll") {
@@ -946,6 +1060,47 @@ function renderPanel() {
       h("button", { type: "button", class: "panel-item", onclick: (e) => share(e, 15) }, icon("navigation"), t("loc.live15")),
       h("button", { type: "button", class: "panel-item", onclick: (e) => share(e, 60) }, icon("navigation"), t("loc.live60")),
       status,
+    ];
+  } else if (p.kind === "pay") {
+    // The requester's account: remembered on this device only if they want (local, encrypted store).
+    const saved = client.prefs.payee || {};
+    const field = (id, label, attrs) => [h("label", { for: id }, label), h("input", { id, ...attrs })];
+    const [amtL, amt] = field("payamt", t("pay.amount"), { inputmode: "decimal", autocomplete: "off", placeholder: t("pay.amountPlaceholder"), maxlength: 16 });
+    const [whyL, why] = field("paywhy", t("pay.reason"), { maxlength: 140, placeholder: t("pay.reasonPlaceholder") });
+    const [nameL, name] = field("payname", t("pay.name"), { maxlength: 70, autocomplete: "name", value: saved.name || client.me?.name || "" });
+    const [ibanL, iban] = field("payiban", t("pay.iban"), { maxlength: 42, autocomplete: "off", autocapitalize: "characters", spellcheck: "false", value: saved.iban ? groupIban(saved.iban) : "", placeholder: "FR76 …" });
+    const keep = h("input", { type: "checkbox", id: "paykeep", class: "switch", checked: saved.iban ? true : !saved.off });
+    const err = h("p", { class: "warn", hidden: true, role: "alert" });
+    const fail = (key, el) => { err.textContent = t(key); err.hidden = false; el.focus(); };
+    body = [
+      h("p", { class: "panel-title t-title-m" }, t("pay.new")),
+      amtL, amt, whyL, why, nameL, name, ibanL, iban,
+      h("div", { class: "pref" }, h("label", { for: "paykeep", class: "pref-label" }, h("span", {}, t("pay.remember"))), keep),
+      h("p", { class: "hint" }, icon("shield-check", "inline"), t("pay.hintNew")),
+      err,
+      h("button", { type: "button", class: "primary big", onclick: async (e) => {
+        const cents = parseCents(amt.value);
+        const ib = normIban(iban.value);
+        if (!cents) return fail("pay.badAmount", amt);
+        if (!name.value.trim()) return fail("pay.badName", name);
+        if (!ibanOk(ib)) return fail("pay.badIban", iban);
+        e.target.disabled = true;
+        await client.setPrefs({ payee: keep.checked ? { name: name.value.trim(), iban: ib } : { off: true } });
+        ui.panel = null;
+        ui.atBottom = true;
+        try { await client.sendPay(conv.id, { amt: cents, iban: ib, name: name.value.trim(), why: why.value.trim() }); }
+        catch (x) { ui.panel = { kind: "pay", convId: conv.id }; render(); return; }
+        render();
+      } }, t("pay.send")),
+    ];
+  } else if (p.kind === "payqr") {
+    const m = conv.messages.find((x) => x.id === p.msgId);
+    if (!m?.pay) { ui.panel = null; return null; }
+    body = [
+      h("p", { class: "panel-title t-title-m" }, t("pay.qrTitle")),
+      h("div", { class: "pay-qr" }, qrNode(epcText(m.pay))),
+      h("p", { class: "pay-qr-sum t-title-s" }, fmtMoney(m.pay.amt), " · ", m.pay.name),
+      h("p", { class: "hint" }, t("pay.qrHint")),
     ];
   } else if (p.kind === "mode") {
     body = [strictCard(conv)];
@@ -1017,6 +1172,9 @@ function renderSheet() {
       onclick: () => { client.react(conv.id, m.id, e); close(); } }, e))) : null,
     live ? h("button", { type: "button", onclick: () => { ui.reply.set(conv.id, m.id); close(); setTimeout(() => document.getElementById("msg")?.focus(), 50); } }, icon("reply"), t("chat.reply")) : null,
     m.text && !m.deleted ? h("button", { type: "button", onclick: async () => { try { await navigator.clipboard.writeText(m.text); } catch {} close(); } }, icon("copy"), t("chat.copyText")) : null,
+    !conv.strict?.active && client.forwardable(m) ? h("button", { type: "button", onclick: () => { ui.sheet = null; ui.fwq = ""; go({ name: "forward", id: conv.id, msg: m.id }); } }, icon("forward"), t("chat.forward")) : null,
+    // To another app (the system's share sheet): text only, never from a strict conversation.
+    canShare && !conv.strict?.active && client.forwardable(m) && m.text && !m.file ? h("button", { type: "button", onclick: async () => { close(); try { await navigator.share({ text: m.text }); } catch {} } }, icon("share-2"), t("chat.share")) : null,
     editable ? h("button", { type: "button", onclick: () => { ui.sheet = null; startEditing(conv, m); } }, icon("pencil"), t("chat.edit")) : null,
     deletable ? h("button", { type: "button", class: "danger", onclick: () => { ui.sheet.del = true; ui.sheetAt = Date.now(); render(); } }, icon("trash-2"), t("chat.delete")) : null,
     h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")));
@@ -1361,6 +1519,7 @@ function renderConvSheet() {
       ? [["conv.mute1h", 3600e3], ["conv.mute8h", 8 * 3600e3], ["conv.muteAlways", null]].map(([k, ms]) =>
           h("button", { type: "button", onclick: async () => { ui.convSheet = null; await client.setMuted(c.id, ms == null ? null : Date.now() + ms); render(); } }, icon("bell-off"), t(k)))
       : [h("button", { type: "button", onclick: () => { ui.convSheet.mute = true; render(); } }, icon("bell-off"), t("conv.mute"))]),
+    h("button", { type: "button", onclick: () => { ui.convSheet = null; ui.searchQ = ""; go({ name: "search", id: c.id }); } }, icon("search"), t("conv.search")),
     h("button", { type: "button", onclick: async () => { ui.convSheet = null; await client.setArchived(c.id, !c.archived); render(); } }, icon("archive"), t(c.archived ? "conv.unarchive" : "conv.archive")),
     h("button", { type: "button", class: "danger", onclick: () => { ui.convSheet.confirm = true; render(); } }, icon("trash-2"), t("conv.delete")),
     h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")),
@@ -1383,7 +1542,7 @@ function renderHome({ archived = false } = {}) {
     const tick = m.from === "me" && m.status !== "other-device" ? h("span", { class: `ticks${m.delivery === "r" ? " read" : ""}` }, icon(m.delivery ? "check-check" : "check")) : null;
     if (m.kind === "group-invite") return [tick, t("home.groupInvitePreview", { group: m.g })];
     const ic = snippetIcon(m);
-    return [tick, who, ic ? icon(ic, "inline") : null, m.file || m.poll || m.loc ? snippet(m) : m.text];
+    return [tick, who, ic ? icon(ic, "inline") : null, m.file || m.poll || m.loc || m.pay ? snippet(m) : m.text];
   };
   const empty = items.length === 0 && pending.length === 0 && waiting.length === 0 && !archivedCount;
   if (archived) return [
@@ -1409,6 +1568,7 @@ function renderHome({ archived = false } = {}) {
       h("button", { class: "me-btn", "aria-label": t("settings.title"), title: t("settings.title"), onclick: () => go({ name: "security" }) }, avatar(client.me.name, myAvatar(), { small: true })),
       h("h1", { class: "t-title-l" }, t("home.title")),
       client.tor ? h("span", { class: "tor-badge t-label", title: t("tor.badgeTitle") }, icon("shield"), "Tor") : null,
+      empty ? null : h("button", { class: "icon-btn", "aria-label": t("search.title"), title: t("search.title"), onclick: () => { ui.searchQ = ""; go({ name: "search" }); } }, icon("search")),
       canScan() ? h("button", { class: "icon-btn", "aria-label": t("scan.title"), title: t("scan.title"), onclick: () => go({ name: "scan" }) }, icon("qr-code")) : null),
     updateBanner(),
     !empty && notifSuggestion(),
@@ -1861,6 +2021,73 @@ function renderChat() {
       : c.removed
       ? h("p", { class: "hint removed" }, t("chat.removed"))
       : composer((text, re, mn) => client.send(c.id, text, { re, mn }), c.strict?.active ? t("strict.placeholder", { n: Math.round(c.strict.ttl / 60) }) : t("chat.placeholder"), (prepared, caption) => client.sendFile(c.id, prepared, caption), c),
+  ];
+}
+
+// --- views: forwarding a message ---------------------------------------------------------------
+function renderForward() {
+  const from = client.convs.find((c) => c.id === view.id);
+  const m = from?.messages.find((x) => x.id === view.msg);
+  if (!m || !client.forwardable(m)) return go(from ? { name: "chat", id: from.id } : { name: "home" });
+  const q = fold((ui.fwq || "").trim());
+  const targets = client.convs.filter((c) => !c.left && !c.removed && !c.blocked && (!q || fold(convTitle(c)).includes(q)))
+    .sort((a, b) => (b.messages.at(-1)?.ts || b.created) - (a.messages.at(-1)?.ts || a.created));
+  const ic = snippetIcon(m);
+  return [
+    h("header", { class: "bar" }, back({ name: "chat", id: from.id }), h("h1", {}, t("forward.title"))),
+    h("p", { class: "fw-preview" }, ic ? icon(ic, "inline") : null, snippet(m)),
+    h("input", { id: "fwq", type: "search", class: "search-field", autocomplete: "off", placeholder: t("forward.search"), "aria-label": t("forward.search"), oninput: (e) => { ui.fwq = e.target.value; render(); } }),
+    targets.length ? null : h("p", { class: "hint" }, t("search.none")),
+    h("ul", { class: "list" }, targets.map((c) => {
+      const peer = c.kind === "group" ? null : c.people?.find((p) => !p.me);
+      return h("li", {}, h("button", { class: "row", onclick: (e) => {
+        e.currentTarget.disabled = true;
+        ui.fwq = "";
+        ui.atBottom = true;
+        go({ name: "chat", id: c.id });
+        client.forward(c.id, from.id, m.id).catch((x) => client.onNotice?.(errText(x)));
+      } },
+        avatar(convTitle(c), peer?.avatar, { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
+        h("span", { class: "row-main" },
+          h("span", { class: "row-top" }, h("span", { class: "row-title" }, convTitle(c))),
+          c.strict?.active ? h("span", { class: "row-bottom" }, h("span", { class: "row-sub" }, icon("timer", "inline"), t("forward.strict"))) : null)));
+    })),
+  ];
+}
+
+// --- views: search (on this device only: nothing is sent anywhere) -------------------------------
+// Case and accents do not matter ("cafe" finds "Café").
+const fold = (s) => String(s || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const searchable = (m) => (m.deleted || m.kind ? "" : [m.text, m.file?.name, m.poll?.q, ...(m.poll?.opts || []), m.pay?.why, m.pay?.name].filter(Boolean).join(" · "));
+function excerpt(s, q) {
+  const one = s.replace(/\s+/g, " ");
+  const f = fold(one), i = f.indexOf(q);
+  if (i < 0 || f.length !== one.length) return one.slice(0, 140);
+  const start = Math.max(0, i - 32);
+  return [start ? "…" : "", one.slice(start, i), h("mark", {}, one.slice(i, i + q.length)), one.slice(i + q.length, i + q.length + 100)];
+}
+function renderSearch() {
+  const only = view.id ? client.convs.find((c) => c.id === view.id) : null;
+  const q = fold((ui.searchQ || "").trim());
+  const hits = [];
+  if (q.length >= 2) for (const c of only ? [only] : client.convs) for (const m of c.messages) { const s = searchable(m); if (s && fold(s).includes(q)) hits.push({ c, m, s }); }
+  hits.sort((a, b) => b.m.ts - a.m.ts);
+  const input = h("input", { id: "searchq", type: "search", class: "search-field", autocomplete: "off", enterkeyhint: "search",
+    placeholder: only ? t("search.inConv", { name: convTitle(only) }) : t("search.placeholder"), "aria-label": t("search.title"),
+    oninput: (e) => { ui.searchQ = e.target.value; render(); } });
+  if (!ui.searchQ) setTimeout(() => { if (document.activeElement?.id !== "searchq") document.getElementById("searchq")?.focus(); }, 0);
+  return [
+    h("header", { class: "bar" }, back(only ? { name: "chat", id: only.id } : { name: "home" }), h("h1", {}, only ? t("search.inConvTitle") : t("search.title"))),
+    input,
+    h("p", { class: "hint", role: "status" }, q.length < 2 ? t("search.local") : hits.length ? t("search.count", { n: hits.length }) : t("search.none")),
+    h("ul", { class: "list search-hits" }, hits.slice(0, 200).map(({ c, m, s }) => {
+      const who = m.from === "me" ? t("chat.you") : m.sender || convTitle(c);
+      return h("li", {}, h("button", { class: "row", onclick: () => { go({ name: "chat", id: c.id }); setTimeout(() => scrollToMsg(m.id), 150); } },
+        only ? null : avatar(convTitle(c), null, { group: c.kind === "group", small: true, hue: hueOf(c) }),
+        h("span", { class: "row-main" },
+          h("span", { class: "row-top" }, h("span", { class: "row-title" }, only ? who : convTitle(c)), h("span", { class: "row-time" }, fmtWhen(m.ts))),
+          h("span", { class: "row-bottom" }, h("span", { class: "row-sub search-sub" }, only || c.kind !== "group" ? null : `${who} · `, excerpt(s, q))))));
+    })),
   ];
 }
 
@@ -2777,7 +3004,7 @@ const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify", "contacts", "
 const VIEWS = {
   home: renderHome, archived: renderArchived, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
-  member: renderMember, linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
+  member: renderMember, forward: renderForward, search: renderSearch, linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
 
 // Optional module: the Publications preview (web/app/social/). Deleting that folder removes the tab; the
@@ -2846,7 +3073,7 @@ function render() {
   if (content === undefined) return; // the view redirected and rendered already
   const noticeEls = notices.map((n, i) => h("div", { class: "notice", role: "alert" }, n,
     h("button", { class: "link", onclick: () => { notices.splice(i, 1); render(); } }, t("common.ok"))));
-  root.replaceChildren(...[topBar(), h("main", { class: mainClass, "data-hue": mainClass === "view-split" ? null : viewHue() }, ...noticeEls, ...[content].flat()), renderFooter(), renderSheet(), renderConvSheet(), renderPanel()].filter(Boolean));
+  root.replaceChildren(...[topBar(), h("main", { class: mainClass, "data-hue": mainClass === "view-split" ? null : viewHue() }, ...noticeEls, ...[content].flat()), renderFooter(), renderSheet(), renderConvSheet(), renderPanel(), renderLinkAsk()].filter(Boolean));
   if (ui.sheet) queueMicrotask(() => document.querySelector(".sheet .react-btn")?.focus()); // keyboard users land in the menu
   const unread = client.convs.reduce((a, c) => a + (c.unread || 0), 0);
   document.title = unread ? `(${unread}) Echo` : "Echo";
@@ -3289,7 +3516,7 @@ async function notify(conv, m) {
   if (level === "none" || client.isMuted(conv)) return;
   const who = conv.kind === "group" ? (m.mentionsMe ? t("mention.notify", { name: m.sender, group: conv.name }) : `${m.sender} · ${conv.name}`) : convTitle(conv);
   const title = level === "discreet" ? "Echo" : who;
-  const body = level === "full" ? (m.file ? snippet(m) : m.text) : t("notify.newMessage");
+  const body = level === "full" ? (m.file || !m.text ? snippet(m) : m.text) : t("notify.newMessage");
   const opts = { body, tag: level === "discreet" ? "echo-message" : conv.id, renotify: true, icon: "img/icon-192.png", badge: "img/badge-96.png", data: { conv: conv.id } };
   try {
     const reg = await navigator.serviceWorker?.getRegistration();

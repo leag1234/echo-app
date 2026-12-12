@@ -314,7 +314,31 @@ const EPH_MAX_MS = 24 * 3600000; // never displayed: gone after a day anyway
 // relay kept (ProVerif ephemeral-3). 10 minutes covers relays delivering out of order and a member left
 // behind asking to rejoin (after 2 minutes); content older than 20 s + 2 min is not shown anyway.
 const STRICT_KEEP_KEYS_MS = 10 * 60000;
-const CONTENT_TYPES = [undefined, "file", "card", "poll", "loc"];
+const CONTENT_TYPES = [undefined, "file", "card", "poll", "loc", "pay"];
+// A payment request in euros (SEPA credit transfer): the requester's account, an amount (in cents) and a
+// reason. Echo never touches the money: the payer's own bank makes the transfer. The request travels
+// inside MLS, signed by the requester's key: nobody on the way can put another IBAN in it.
+const ibanOk = (s) => {
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(s)) return false;
+  let mod = 0;
+  for (const ch of s.slice(4) + s.slice(0, 4)) { const v = parseInt(ch, 36); mod = (v > 9 ? mod * 100 + v : mod * 10 + v) % 97; }
+  return mod === 1;
+};
+export const normIban = (s) => (typeof s === "string" ? s.replace(/[\s.-]/g, "").toUpperCase() : "");
+export { ibanOk };
+export const PAY_MAX_CENTS = 99999999999; // EPC QR codes: 999 999 999,99 EUR at most
+function cleanPay(p) {
+  if (!p || typeof p !== "object") return null;
+  const iban = normIban(p.iban), name = nameStr(p.name, 70), why = nameStr(p.why, 140) || "";
+  const amt = Number.isSafeInteger(p.amt) && p.amt >= 1 && p.amt <= PAY_MAX_CENTS ? p.amt : null;
+  return amt && name && p.cur === "EUR" && ibanOk(iban) ? { amt, cur: "EUR", iban, name, why } : null;
+}
+// Who said they paid (person key → when), and the request's end ("done": settled, "cancel").
+function cleanPaid(o) {
+  const r = {};
+  if (o && typeof o === "object") for (const [k, v] of Object.entries(o).slice(0, 1000)) if (/^[0-9a-f]{16}$/.test(k) && Number.isFinite(v)) r[k] = v;
+  return r;
+}
 // A profile photo: a small palette PNG in base64 (1.5 KB at most, a little more allowed), nothing else.
 const cleanPic = (d) => (typeof d === "string" && d.length <= 2800 && d.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+=*$/.test(d) ? d : null);
 export { cleanPic };
@@ -322,7 +346,7 @@ export { cleanPic };
 const cleanMentions = (a) => { const x = Array.isArray(a) ? [...new Set(a.filter((k) => typeof k === "string" && /^[0-9a-f]{16}$/.test(k)))].slice(0, 50) : []; return x.length ? x : undefined; };
 // A message deleted by its author: what it said, showed or carried goes; "Message deleted" stays in its place.
 const tombstone = (x) => {
-  for (const k of ["text", "file", "buttons", "poll", "loc", "reactions", "re", "mn", "edited", "mentionsMe", "pressed", "eph", "progress", "error"]) delete x[k];
+  for (const k of ["text", "file", "buttons", "poll", "loc", "pay", "fw", "reactions", "re", "mn", "edited", "mentionsMe", "pressed", "eph", "progress", "error"]) delete x[k];
   x.deleted = true;
 };
 // A message of the history our other device sends when linking: only the fields this app knows, each
@@ -348,6 +372,13 @@ function cleanArchived(m) {
     }
     if (q && opts.length >= 2) o.poll = { q, opts, multi: m.poll.multi === true, closed: m.poll.closed === true, votes };
   }
+  const pay = cleanPay(m.pay);
+  if (pay) {
+    o.pay = { ...pay, paid: cleanPaid(m.pay.paid) };
+    if (typeof m.pay.pp === "string" && /^[0-9a-f]{16}$/.test(m.pay.pp)) o.pay.pp = m.pay.pp;
+    if (m.pay.st === "done" || m.pay.st === "cancel") o.pay.st = m.pay.st;
+    if (typeof m.pay.changed === "string" && /^[A-Z0-9]{4}$/.test(m.pay.changed)) o.pay.changed = m.pay.changed;
+  }
   if (m.loc && typeof m.loc === "object" && fin(m.loc.lat) && fin(m.loc.lon) && Math.abs(m.loc.lat) <= 90 && Math.abs(m.loc.lon) <= 180) {
     o.loc = { lat: m.loc.lat, lon: m.loc.lon, acc: fin(m.loc.acc) ? m.loc.acc : undefined, until: fin(m.loc.until) ? m.loc.until : undefined };
   }
@@ -357,7 +388,7 @@ function cleanArchived(m) {
     if (Object.keys(r).length) o.reactions = r;
   }
   if (m.eph && fin(m.eph.ttl) && fin(m.eph.at)) o.eph = { ttl: m.eph.ttl, at: m.eph.at, ...(fin(m.eph.seen) ? { seen: m.eph.seen } : {}) };
-  for (const k of ["edited", "deleted", "mentionsMe", "bot", "moment"]) if (m[k] === true) o[k] = true;
+  for (const k of ["edited", "deleted", "mentionsMe", "bot", "moment", "fw"]) if (m[k] === true) o[k] = true;
   if (["sent", "failed", "other-device", "undelivered", "queued", "link"].includes(m.status)) o.status = m.status;
   if (m.delivery === "d" || m.delivery === "r") o.delivery = m.delivery;
   if (m.via === "link") o.via = "link";
@@ -378,7 +409,7 @@ function cleanPayloadOf(m, now) {
   }
   if (m.t === "file") {
     const file = cleanFile(m.file);
-    return file ? { id: m.id, ts, t: m.t, file, text: str(m.text, 4000) || "", re: cleanRef(m.re) || undefined } : null;
+    return file ? { id: m.id, ts, t: m.t, file, text: str(m.text, 4000) || "", re: cleanRef(m.re) || undefined, fw: m.fw === true || undefined } : null;
   }
   if (m.t === "react") {
     const to = cleanRef(m.to);
@@ -416,9 +447,21 @@ function cleanPayloadOf(m, now) {
     const to = cleanRef(m.to);
     return to ? { id: m.id, ts, t: m.t, to } : null;
   }
+  if (m.t === "pay") {
+    const pay = cleanPay(m);
+    return pay ? { id: m.id, ts, t: m.t, ...pay } : null;
+  }
+  if (m.t === "paid") { // a payer says they paid (or takes it back): their word, Echo sees no bank
+    const to = cleanRef(m.to);
+    return to && typeof m.on === "boolean" ? { id: m.id, ts, t: m.t, to, on: m.on } : null;
+  }
+  if (m.t === "pay-close") { // the requester: settled, or cancelled
+    const to = cleanRef(m.to);
+    return to && (m.st === "done" || m.st === "cancel") ? { id: m.id, ts, t: m.t, to, st: m.st } : null;
+  }
   if (m.t === "loc" || m.t === "loc-update") {
     const pos = cleanPos(m);
-    if (m.t === "loc") return pos ? { id: m.id, ts, t: m.t, ...pos, until: Number.isFinite(m.until) && m.until > ts && m.until <= ts + 8 * 3600000 ? m.until : undefined } : null;
+    if (m.t === "loc") return pos ? { id: m.id, ts, t: m.t, ...pos, until: Number.isFinite(m.until) && m.until > ts && m.until <= ts + 8 * 3600000 ? m.until : undefined, fw: m.fw === true || undefined } : null;
     const to = cleanRef(m.to);
     return to && (pos || m.stop === true) ? { id: m.id, ts, t: m.t, to, ...(pos || {}), stop: m.stop === true } : null;
   }
@@ -459,7 +502,7 @@ function cleanPayloadOf(m, now) {
   }
   if (m.t) return null; // a kind this version does not know
   const text = str(m.text, 10000);
-  return text == null ? null : { id: m.id, ts, text, re: cleanRef(m.re) || undefined, mn: cleanMentions(m.mn) };
+  return text == null ? null : { id: m.id, ts, text, re: cleanRef(m.re) || undefined, mn: cleanMentions(m.mn), fw: m.fw === true || undefined };
 }
 
 // Linked devices: a device's leaf carries, in its credential, the signature key of the leaf it belongs
@@ -1551,7 +1594,7 @@ export class Client {
     return this.enqueue(async () => {
       const conv = this.convs.find((c) => c.id === convId);
       const m = conv?.messages.find((x) => x.id === msgId && x.from === "me");
-      if (!m || m.deleted || m.poll || m.loc || !this.refOf(conv, m)) return;
+      if (!m || m.deleted || m.poll || m.loc || m.pay || !this.refOf(conv, m)) return;
       if (text != null && !text.trim() && !m.file) return;
       if (text != null && text === m.text && !buttons) return;
       m.text = text ?? m.text;
@@ -1689,16 +1732,84 @@ export class Client {
     });
   }
 
+  // --- forwarding ---------------------------------------------------------------------------
+  // A copy, sent as a new message of ours and marked "forwarded"; the original's author is not named
+  // (they did not choose to be quoted elsewhere). What can be forwarded: a text, a file (with its caption),
+  // a position (once, never live). Not polls, payment requests (the requester would change), invitations,
+  // nor messages of a strict conversation (they are meant to disappear). A file is fetched, then encrypted
+  // again under a new key and uploaded again: the copy does not depend on the original (deleting that one
+  // does not break it), and the file servers cannot link the two conversations.
+  forwardable(m) {
+    if (!m || m.deleted || m.kind || m.eph || m.poll || m.pay || m.buttons?.length && !m.text) return false;
+    if (m.from === "me" && ["uploading", "failed", "sending", "queued"].includes(m.status)) return false;
+    return !!(m.file?.x || m.loc || (typeof m.text === "string" && m.text.trim()));
+  }
+  async forward(toConvId, fromConvId, msgId) {
+    const from = this.convs.find((c) => c.id === fromConvId);
+    const m = from?.messages.find((x) => x.id === msgId);
+    const conv = this.convs.find((c) => c.id === toConvId);
+    if (!conv || from?.strict?.active || !this.forwardable(m)) return false;
+    if (m.file?.x) {
+      const bytes = await this.loadFile(m.file);
+      const { name, mime, w, h, dur, voice, thumb } = m.file;
+      await this.sendFile(conv.id, { bytes, name, mime, w, h, dur, voice, thumb }, m.text || "", { fw: true });
+    } else if (m.loc) await this.sendLocation(conv.id, { lat: m.loc.lat, lon: m.loc.lon, acc: m.loc.acc, fw: true });
+    else await this.send(conv.id, m.text, { fw: true });
+    return true;
+  }
+
+  // --- payment requests (euros) --------------------------------------------------------------
+  async sendPay(convId, { amt, iban, name, why = "" }) {
+    return this.enqueue(async () => {
+      const conv = this.convs.find((c) => c.id === convId);
+      const pay = cleanPay({ amt, cur: "EUR", iban, name, why });
+      if (!conv || !pay) throw new Error(this.t("error.payInvalid"));
+      const local = { id: newId(), from: "me", ts: Date.now(), pay: { ...pay, paid: {} } };
+      conv.messages.push(local);
+      await this._sendPayload(conv, { t: "pay", ...pay }, {}, local);
+      return local.id;
+    });
+  }
+  // The IBAN of this person's latest payment request, in any conversation (null if none).
+  lastPayIban(person) {
+    let best = null;
+    for (const c of this.convs) for (const x of c.messages) if (x.pay?.pp === person && x.from !== "me" && (!best || x.ts > best.ts)) best = x;
+    return best?.pay.iban || null;
+  }
+  async markPaid(convId, msgId, on) {
+    return this.enqueue(async () => {
+      const conv = this.convs.find((c) => c.id === convId);
+      const m = conv?.messages.find((x) => x.id === msgId);
+      const to = this.refOf(conv, m);
+      if (!m?.pay || m.pay.st || m.from === "me" || !to) return;
+      const paid = { ...(m.pay.paid || {}) };
+      if (on) paid[conv.myPerson] = Date.now(); else delete paid[conv.myPerson];
+      m.pay.paid = paid;
+      await this.save();
+      await this._sendControl(conv, { t: "paid", to, on: !!on });
+    });
+  }
+  async closePay(convId, msgId, st) {
+    return this.enqueue(async () => {
+      const conv = this.convs.find((c) => c.id === convId);
+      const m = conv?.messages.find((x) => x.id === msgId && x.from === "me" && !x.uid);
+      if (!m?.pay || m.pay.st || !["done", "cancel"].includes(st)) return;
+      m.pay.st = st;
+      await this.save();
+      await this._sendControl(conv, { t: "pay-close", to: this.refOf(conv, m), st });
+    });
+  }
+
   // --- location -----------------------------------------------------------------------------
   // A position, once or live until a time (the sending app updates it while it is open).
-  async sendLocation(convId, { lat, lon, acc, until }) {
+  async sendLocation(convId, { lat, lon, acc, until, fw }) {
     return this.enqueue(async () => {
       const conv = this.convs.find((c) => c.id === convId);
       const pos = cleanPos({ lat, lon, acc });
       if (!conv || !pos) throw new Error(this.t("error.locationInvalid"));
-      const local = { id: newId(), from: "me", ts: Date.now(), loc: { ...pos, until } };
+      const local = { id: newId(), from: "me", ts: Date.now(), loc: { ...pos, until }, ...(fw ? { fw: true } : {}) };
       conv.messages.push(local);
-      await this._sendPayload(conv, { t: "loc", ...pos, until }, {}, local);
+      await this._sendPayload(conv, { t: "loc", ...pos, until, ...(fw ? { fw: true } : {}) }, {}, local);
       return local.id;
     });
   }
@@ -2479,19 +2590,26 @@ export class Client {
       // Strict ("online only"): the relay's timestamp is not authenticated (a relay can sign a stored event
       // again, later); the sender's, inside the encryption, is. Too old: never shown (2 minutes of clock skew).
       if (m.x && now - m.ts > (this.strictDeliveryMs ?? 20000) + 120000) return;
-      if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "loc-update", "strict", "gone", "push", "call", "prof", "rejoin"].includes(m.t)) return this.onMeta(conv, sender, m);
+      if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "paid", "pay-close", "loc-update", "strict", "gone", "push", "call", "prof", "rejoin"].includes(m.t)) return this.onMeta(conv, sender, m);
       // Ids are chosen by senders: de-duplicate per sender key, so nobody can shadow someone else's message.
       const uid = `${sender?.key || "?"}:${m.id}`;
       if (conv.messages.some((x) => x.uid === uid)) return;
       // Written on another of our own linked devices: shown as ours.
       const mine = sender?.person && sender.person === conv.myPerson;
       const base = { id: `${uid}`, uid, from: mine ? "me" : "peer", sender: sender?.name || "?", device: sender?.dev || undefined, ts: m.ts, receivedAt: now, ...(mine ? { status: "other-device" } : {}),
-        ...(m.x ? { eph: { ttl: m.x, at: now } } : {}) };
+        ...(m.x ? { eph: { ttl: m.x, at: now } } : {}), ...(m.fw ? { fw: true } : {}) };
       if (m.t === "group-invite") conv.messages.push({ ...base, kind: "group-invite", g: m.g, inv: m.inv });
       else if (m.t === "file") conv.messages.push({ ...base, text: m.text, file: m.file, re: m.re });
       else if (m.t === "card") conv.messages.push({ ...base, text: m.text, buttons: m.buttons, re: m.re });
       else if (m.t === "poll") conv.messages.push({ ...base, poll: { q: m.q, opts: m.opts, multi: m.multi, votes: {}, closed: false } });
       else if (m.t === "loc") conv.messages.push({ ...base, loc: { lat: m.lat, lon: m.lon, acc: m.acc, until: m.until } });
+      else if (m.t === "pay") {
+        // Fake bank details fraud: someone who took over an account, or a look-alike, asks to be paid
+        // elsewhere. A request from the same person with another IBAN than their previous one is flagged.
+        const before = !mine && sender?.person ? this.lastPayIban(sender.person) : null;
+        conv.messages.push({ ...base, pay: { amt: m.amt, cur: m.cur, iban: m.iban, name: m.name, why: m.why, paid: {},
+          ...(sender?.person ? { pp: sender.person } : {}), ...(before && before !== m.iban ? { changed: before.slice(-4) } : {}) } });
+      }
       else conv.messages.push({ ...base, text: m.text, re: m.re, ...(m.mn ? { mn: m.mn } : {}) });
       conv.messages.sort((a, b) => a.ts - b.ts);
       if (!mine) {
@@ -2531,18 +2649,18 @@ export class Client {
   }
 
   // --- sending --------------------------------------------------------------------------------
-  async send(convId, text, { re, mn } = {}) {
+  async send(convId, text, { re, mn, fw } = {}) {
     const conv = this.convs.find((c) => c.id === convId);
     if (!conv) return;
     mn = cleanMentions(mn);
     // Shown at once ("sending"), without waiting for its turn in the queue (other messages, receipts).
-    const local = { id: newId(), from: "me", ts: Date.now(), text, ...(re ? { re } : {}), ...(mn ? { mn } : {}), status: "sending" };
+    const local = { id: newId(), from: "me", ts: Date.now(), text, ...(re ? { re } : {}), ...(mn ? { mn } : {}), ...(fw ? { fw: true } : {}), status: "sending" };
     conv.messages.push(local);
     this.onChange();
     const r = await this.enqueue(async () => {
       try {
         await this.maintainKeys(conv);
-        return await this._sendPayload(conv, { text, ...(re ? { re } : {}), ...(mn ? { mn } : {}) }, {}, local);
+        return await this._sendPayload(conv, { text, ...(re ? { re } : {}), ...(mn ? { mn } : {}), ...(fw ? { fw: true } : {}) }, {}, local);
       } catch (e) {
         local.status = "failed";
         await this.save();
@@ -2657,6 +2775,19 @@ export class Client {
     }
     if (m.t === "vote") {
       if (t?.poll && !t.poll.closed && sender?.person) setVotes(t.poll, sender.person, m.c);
+      return;
+    }
+    if (m.t === "paid") {
+      // Anyone but the requester (any of their devices); not once the request is closed.
+      const author = t?.pay ? (t.from === "me" ? conv.myPerson : t.pay.pp) : null;
+      if (!t?.pay || t.pay.st || !sender?.person || sender.person === author) return;
+      const paid = { ...(t.pay.paid || {}) };
+      if (m.on) paid[sender.person] = m.ts; else delete paid[sender.person];
+      t.pay.paid = paid;
+      return;
+    }
+    if (m.t === "pay-close") {
+      if (t?.pay && sender?.key && m.to.k === sender.key) t.pay.st = m.st;
       return;
     }
     if (m.t === "poll-close" || m.t === "loc-update") {
@@ -2913,11 +3044,11 @@ export class Client {
 
   // Attachment: encrypted and uploaded first (slow, outside the queue), then announced through MLS
   // with its key. `prepared` = { bytes, name, mime, w, h, thumb } from media.prepareFile().
-  async sendFile(convId, prepared, caption = "") {
+  async sendFile(convId, prepared, caption = "", { fw = false } = {}) {
     const conv = this.convs.find((c) => c.id === convId);
     if (this.tor && !this.torProxied) { this.onNotice(this.t("tor.filesOff")); return; }
     const { bytes, ...info } = prepared; // info.preview: a blob: URL of the photo, shown while it uploads
-    const local = { id: newId(), from: "me", ts: Date.now(), text: caption, file: { ...info, size: bytes.length }, status: "uploading" };
+    const local = { id: newId(), from: "me", ts: Date.now(), text: caption, file: { ...info, size: bytes.length }, status: "uploading", ...(fw ? { fw: true } : {}) };
     conv.messages.push(local); // on screen at once, even while other work waits in the queue
     this.onChange();
     await this.enqueue(() => this.save());
@@ -2944,7 +3075,7 @@ export class Client {
     await this.store.del(`pending-${local.id}`);
     delete local.progress;
     local.file = meta;
-    await this.enqueue(() => this._sendPayload(conv, { t: "file", text: caption, file: meta }, {}, local));
+    await this.enqueue(() => this._sendPayload(conv, { t: "file", text: caption, file: meta, ...(local.fw ? { fw: true } : {}) }, {}, local));
   }
 
   // "Not sent, tap to try again" on a photo, video or file whose upload failed.
