@@ -174,6 +174,8 @@ const ui = { seen: new Set(), shown: new Set(), celebrated: new Set(), status: n
 // Android app: the system back button goes back inside Echo (menu, then chats), then leaves the app.
 window.echoBack = () => {
   if (closeViewer()) return true;
+  if (ui.ask) { const a = ui.ask; ui.ask = null; render(); a.resolve(false); return true; } // as "Cancel"
+  if (ui.linkAsk) { ui.linkAsk = null; render(); return true; }
   if (ui.sheet) { ui.sheet = null; render(); return true; }
   if (view.name === "home") return false;
   if (view.name === "write" && view.from) { go(view.from); return true; } // back to "To whom?"
@@ -686,6 +688,22 @@ function openLink(e, url) {
   if (frag) { e.preventDefault(); view = { name: "home" }; location.hash = frag; return; }
   const idn = url.hostname.split(".").some((l) => l.startsWith("xn--"));
   if (idn || client.tor) { e.preventDefault(); ui.linkAsk = { href: url.href, host: url.hostname, idn, tor: client.tor }; render(); }
+}
+// A question before an action, in Echo's own sheet: window.confirm shows the page's address above the
+// question, which in the Android app is an internal one ("appassets.androidplatform.net").
+function ask({ title, lines = [], ok, danger = false }) {
+  return new Promise((resolve) => { ui.ask = { title, lines, ok, danger, resolve }; render(); });
+}
+function renderAsk() {
+  const a = ui.ask;
+  if (!a) return null;
+  const done = (yes) => { ui.ask = null; render(); a.resolve(yes); };
+  return h("div", { class: "sheet-backdrop", onclick: (e) => { if (e.target === e.currentTarget) done(false); } },
+    h("div", { class: "sheet ask", role: "alertdialog", "aria-label": a.title },
+      h("p", { class: "ask-title" }, a.title),
+      a.lines.map((l) => h("p", { class: "ask-line" }, l)),
+      h("button", { type: "button", class: `primary ask-ok${a.danger ? " ask-danger" : ""}`, onclick: () => done(true) }, a.ok),
+      h("button", { type: "button", class: "muted", onclick: () => done(false) }, t("common.cancel"))));
 }
 function renderLinkAsk() {
   const a = ui.linkAsk;
@@ -1865,7 +1883,7 @@ function renderGroup() {
           p.bot || (c.myIndex === 0 && !p.me) ? h("span", { class: "row-actions" },
             p.bot ? h("button", { type: "button", class: "link", onclick: () => go({ name: "botinfo", id: c.id, person: p.person }) }, t("bot.info")) : null,
             c.myIndex === 0 && !p.me ? h("button", { type: "button", class: "link danger", onclick: async (e) => {
-              if (!confirm(t("group.removeConfirm", { name: p.name }))) return;
+              if (!(await ask({ title: t("group.removeConfirm", { name: p.name }), ok: t("group.remove"), danger: true }))) return;
               e.target.disabled = true;
               await client.removeMember(c.id, p.person);
               render();
@@ -1892,7 +1910,7 @@ function renderGroup() {
       c.myIndex === 0
         ? h("p", { class: "hint" }, t("group.creatorCannotLeave"))
         : h("button", { class: "danger-btn", onclick: async () => {
-            if (!confirm(t("group.leaveConfirm", { group: c.name }))) return;
+            if (!(await ask({ title: t("group.leaveConfirm", { group: c.name }), ok: t("group.leave"), danger: true }))) return;
             await client.leaveGroup(c.id);
             go({ name: "chat", id: c.id });
           } }, t("group.leave"))),
@@ -2381,7 +2399,7 @@ function renderBotInfo() {
       !group ? h("button", { type: "button", class: c.blocked ? "" : "danger-btn", onclick: async () => { await client.setBlocked(c.id, !c.blocked); go({ name: "chat", id: c.id }); } },
         c.blocked ? t("bot.unblock") : t("bot.block")) : null,
       group && c.myIndex === 0 ? h("button", { type: "button", class: "danger-btn", onclick: async (e) => {
-        if (!confirm(t("group.removeConfirm", { name: p.name }))) return;
+        if (!(await ask({ title: t("group.removeConfirm", { name: p.name }), ok: t("bot.removeFromGroup"), danger: true }))) return;
         e.target.disabled = true;
         await client.removeMember(c.id, p.person);
         go({ name: "group", id: c.id });
@@ -3082,7 +3100,7 @@ function render() {
   if (content === undefined) return; // the view redirected and rendered already
   const noticeEls = notices.map((n, i) => h("div", { class: "notice", role: "alert" }, n,
     h("button", { class: "link", onclick: () => { notices.splice(i, 1); render(); } }, t("common.ok"))));
-  root.replaceChildren(...[topBar(), h("main", { class: mainClass, "data-hue": mainClass === "view-split" ? null : viewHue() }, ...noticeEls, ...[content].flat()), renderFooter(), renderSheet(), renderConvSheet(), renderPanel(), renderLinkAsk()].filter(Boolean));
+  root.replaceChildren(...[topBar(), h("main", { class: mainClass, "data-hue": mainClass === "view-split" ? null : viewHue() }, ...noticeEls, ...[content].flat()), renderFooter(), renderSheet(), renderConvSheet(), renderPanel(), renderLinkAsk(), renderAsk()].filter(Boolean));
   if (ui.sheet) queueMicrotask(() => document.querySelector(".sheet .react-btn")?.focus()); // keyboard users land in the menu
   const unread = client.convs.reduce((a, c) => a + (c.unread || 0), 0);
   document.title = unread ? `(${unread}) Echo` : "Echo";
@@ -3166,7 +3184,7 @@ function renderSecurity() {
         ? h("ul", { class: "plain" }, client.links.map((l) => h("li", {},
             l.status === "active" ? `${t("settings.deviceLinkedOn", { device: l.label, date: new Date(l.created).toLocaleDateString(formatLocale()) })} ` : `${t("settings.deviceWaiting")} `,
             h("button", { class: "link", onclick: async () => {
-              if (l.status === "active" && !confirm(t("settings.removeDeviceConfirm", { device: l.label }))) return;
+              if (l.status === "active" && !(await ask({ title: t("settings.removeDeviceConfirm", { device: l.label }), ok: t("settings.removeDevice"), danger: true }))) return;
               await client.unlink(l.id);
               go({ name: "security" });
             } }, l.status === "active" ? t("settings.removeDevice") : t("common.cancel")))))
@@ -3619,7 +3637,9 @@ function torCard() {
     h("p", {}, on ? t(k("tor.isOn")) : t(k("tor.explain"))),
     h("ul", { class: "plain strict-list" }, h("li", {}, t(k("tor.point1"))), h("li", {}, t(k("tor.point2"))), h("li", {}, t(k("tor.point3")))),
     h("button", { class: on ? "danger-btn" : "", onclick: async () => {
-      if (!confirm(on ? t("tor.confirmOff") : t("tor.confirmOn"))) return;
+      const yes = await ask(on ? { title: t("tor.askOffTitle"), lines: [t("tor.askOff1"), t("tor.askOff2")], ok: t("tor.turnOff"), danger: true }
+        : { title: t("tor.askOnTitle"), lines: [t("tor.askOn1"), t("tor.askOn2")], ok: t("tor.turnOn") });
+      if (!yes) return;
       await client.setPrefs({ tor: !on });
       if (app) window.EchoTor.mode(!on); // the app starts or stops Tor, then reloads the page
       else location.reload();
@@ -3652,7 +3672,7 @@ function regionPicker() {
   const select = h("select", { id: "p-region", onchange: async (e) => { setRegion(e.target.value); await client.setPrefs({ region: e.target.value }); render(); } },
     h("option", { value: "auto", selected: cur === "auto" }, `${t("settings.clockAuto")} (${sample(formatLocale())})`),
     REGIONS.map((r) => h("option", { value: r, selected: r === cur }, `${name(r)} · ${sample(r)}`)));
-  return h("div", { class: "pref" }, h("label", { for: "p-region", class: "pref-label" }, h("span", {}, t("settings.region"))), select);
+  return h("div", { class: "pref pref-stack" }, h("label", { for: "p-region", class: "pref-label" }, h("span", {}, t("settings.region"))), select);
 }
 
 // 24 h or 12 h clock (automatic: from the region and time zone).
