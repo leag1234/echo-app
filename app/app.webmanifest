@@ -6,7 +6,7 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0E2A3B",
+  "background_color": "#E4FF5C",
   "theme_color": "#F6F4EF",
   "categories": [
     "social",
