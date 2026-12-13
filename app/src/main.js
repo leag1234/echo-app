@@ -351,6 +351,9 @@ function renderOnboarding() {
 // Emoji avatars: updated in place (a re-render would lose what is being typed next to it).
 // A camera to take a selfie: the Android app, or a phone's browser (an <input capture> opens it).
 const canCamera = () => inApp || mobile;
+// A group's picture (photo or emoji, set by its creator), else nothing: the initial.
+const groupPic = (c) => (c?.pic?.d ? `data:image/png;base64,${c.pic.d}` : c?.pic?.a || null);
+const convPic = (c, peer) => (c?.kind === "group" ? groupPic(c) : peer?.avatar);
 // One's own avatar: the photo if there is one, else the emoji (or the initial).
 const myAvatar = () => (client.me.photo ? `data:image/png;base64,${client.me.photo}` : client.me.avatar);
 function avatarPicker(current, onPick, { none = false } = {}) {
@@ -1588,7 +1591,7 @@ function renderHome({ archived = false } = {}) {
     const last = lastOf(c);
     return h("li", {}, h("button", { class: `row${c.unread ? " unread" : ""}${view.id === c.id ? " active" : ""}`, "aria-current": view.id === c.id ? "true" : null,
       onclick: unlessHeld(() => go({ name: "chat", id: c.id })), ...holdFor(() => { buzz(10); ui.convSheet = { id: c.id }; ui.sheetAt = Date.now(); render(); }) },
-      avatar(convTitle(c), peer?.avatar, { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
+      avatar(convTitle(c), convPic(c, peer), { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
       h("span", { class: "row-main" },
         h("span", { class: "row-top" }, h("span", { class: "row-title" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null, client.isMuted(c) ? h("span", { class: "muted-mark", title: t("conv.muted"), "aria-label": t("conv.muted") }, icon("bell-off", "inline")) : null), h("span", { class: "row-time" }, fmtWhen(last?.ts || c.created))),
         h("span", { class: "row-bottom" }, h("span", { class: "row-sub" }, ...preview(c)),
@@ -1842,16 +1845,21 @@ function renderNewGroup() {
   const directs = client.convs.filter((c) => c.kind === "direct");
   const name = h("input", { id: "gname", maxlength: 40, required: true, placeholder: t("group.namePlaceholder") });
   const boxes = directs.map((c) => ({ c, box: h("input", { type: "checkbox", id: `m-${c.id}` }) }));
+  let picEmoji = null, picPhoto = null;
+  const picture = h("details", { class: "new-group-pic" }, h("summary", {}, t("group.addPicture")),
+    ...picChooser(null, null, (a, d) => { picEmoji = a; picPhoto = d; }, { selfie: false }));
   const form = h("form", { class: "card", onsubmit: async (e) => {
     e.preventDefault();
     if (!name.value.trim()) return;
     e.submitter && (e.submitter.disabled = true);
     const conv = await client.createGroupConv(name.value.trim());
+    if (picEmoji || picPhoto) await client.setGroupPic(conv.id, { avatar: picEmoji, photo: picPhoto });
     const chosen = boxes.filter((b) => b.box.checked).map((b) => b.c.id);
     if (chosen.length) await client.inviteContactsToGroup(conv.id, chosen);
     go(e.submitter?.dataset.next === "invite" ? { name: "compose", groupId: conv.id } : { name: "chat", id: conv.id });
   } },
     h("label", { for: "gname" }, t("group.nameLabel")), name,
+    picture,
     directs.length ? h("fieldset", { class: "people" },
       h("legend", {}, t("group.addContacts")),
       boxes.map(({ c, box }) => h("label", { class: "check", for: box.id }, box, convTitle(c)))) : null,
@@ -1861,6 +1869,24 @@ function renderNewGroup() {
     h("p", { class: "hint" }, t("group.newHint")),
   );
   return [h("header", { class: "bar" }, back(), h("h1", {}, t("home.newGroup"))), form];
+}
+
+// The group's picture, for its creator: an emoji, a photo, or the initial; every member sees it.
+function groupPicCard(c) {
+  let chosen = c.pic?.d ? null : c.pic?.a || null, photo = c.pic?.d || null;
+  const saved = h("p", { class: "ok-text", hidden: ui.picSaved !== c.id }, t("settings.saved"));
+  const chooser = picChooser(chosen, photo, (a, d) => { chosen = a; photo = d; ui.picSaved = null; saved.hidden = true; }, { selfie: false });
+  return h("section", { class: "card group-pic" },
+    h("p", { class: "section-title" }, t("group.picture")),
+    ...chooser,
+    h("button", { type: "button", class: "primary", onclick: async (e) => {
+      e.target.disabled = true;
+      const ok = await client.setGroupPic(c.id, { avatar: chosen, photo });
+      e.target.disabled = false;
+      if (ok) { ui.picSaved = c.id; render(); }
+    } }, t("settings.save")),
+    saved,
+    h("p", { class: "hint" }, t("group.pictureHint")));
 }
 
 function renderGroup() {
@@ -1876,7 +1902,8 @@ function renderGroup() {
   const boxes = directs.map((d) => ({ d, box: h("input", { type: "checkbox", id: `a-${d.id}` }) }));
   return [
     h("header", { class: "bar" }, back({ name: "chat", id: c.id })),
-    h("div", { class: "details-head" }, avatar(c.name, null, { group: true, huge: true }), h("h1", { class: "t-title-l" }, c.name), h("p", { class: "t-body-s muted" }, t("group.members", { n: c.members.length }))),
+    h("div", { class: "details-head" }, avatar(c.name, groupPic(c), { group: true, huge: true }), h("h1", { class: "t-title-l" }, c.name), h("p", { class: "t-body-s muted" }, t("group.members", { n: c.members.length }))),
+    !c.removed && !c.left && c.myPerson && c.myPerson === client.creatorPerson(c) ? groupPicCard(c) : null,
     h("section", { class: "card" },
       h("p", { class: "section-title" }, t("group.membersTitle")),
       h("ul", { class: "people-list" }, people.map((p) => h("li", {},
@@ -2077,7 +2104,7 @@ function renderChat() {
     h("header", { class: "bar chat-bar" },
       back(),
       h("button", { class: "title-button", onclick: () => go(group ? { name: "group", id: c.id } : peer?.bot ? { name: "botinfo", id: c.id, person: peer.person } : { name: "verify", id: c.id }) },
-        avatar(convTitle(c), peer?.avatar, { group, small: true, verified: c.verified, bot: !!peer?.bot }),
+        avatar(convTitle(c), convPic(c, peer), { group, small: true, verified: c.verified, bot: !!peer?.bot }),
         h("span", { class: "tb-text" }, h("span", { class: "title t-title-m" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null), h("span", { class: "sub t-label" }, sub))),
       callButtons(c),
       modeBadge(c)),
@@ -2118,7 +2145,7 @@ function renderForward() {
         go({ name: "chat", id: c.id });
         client.forward(c.id, from.id, m.id).catch((x) => client.onNotice?.(errText(x)));
       } },
-        avatar(convTitle(c), peer?.avatar, { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
+        avatar(convTitle(c), convPic(c, peer), { group: c.kind === "group", verified: c.verified, bot: !!peer?.bot, hue: hueOf(c) }),
         h("span", { class: "row-main" },
           h("span", { class: "row-top" }, h("span", { class: "row-title" }, convTitle(c))),
           c.strict?.active ? h("span", { class: "row-bottom" }, h("span", { class: "row-sub" }, icon("timer", "inline"), t("forward.strict"))) : null)));
@@ -2154,7 +2181,7 @@ function renderSearch() {
     h("ul", { class: "list search-hits" }, hits.slice(0, 200).map(({ c, m, s }) => {
       const who = m.from === "me" ? t("chat.you") : m.sender || convTitle(c);
       return h("li", {}, h("button", { class: "row", onclick: () => { go({ name: "chat", id: c.id }); setTimeout(() => scrollToMsg(m.id), 150); } },
-        only ? null : avatar(convTitle(c), null, { group: c.kind === "group", small: true, hue: hueOf(c) }),
+        only ? null : avatar(convTitle(c), c.kind === "group" ? groupPic(c) : null, { group: c.kind === "group", small: true, hue: hueOf(c) }),
         h("span", { class: "row-main" },
           h("span", { class: "row-top" }, h("span", { class: "row-title" }, only ? who : convTitle(c)), h("span", { class: "row-time" }, fmtWhen(m.ts))),
           h("span", { class: "row-bottom" }, h("span", { class: "row-sub search-sub" }, only || c.kind !== "group" ? null : `${who} · `, excerpt(s, q))))));
@@ -3406,15 +3433,10 @@ function themeCards() {
     h("p", { class: "label" }, t("appearance.mode")), seg);
 }
 
-function profileCard() {
-  const name = h("input", { id: "pname", maxlength: 40, value: client.me.name, autocomplete: "given-name" });
-  let chosen = client.me.avatar || null;
-  let photo = client.me.photo || null; // base64 PNG, or null
-  const saved = h("p", { class: "ok-text", hidden: true }, t("settings.saved"));
-  const head = h("span", {});
-  const drawHead = () => head.replaceChildren(avatar(client.me.name, photo ? `data:image/png;base64,${photo}` : chosen, { big: true }));
-  drawHead();
-  // "Photo": a picture of the phone, made tiny (64 px, 16 colours, 1.5 KB at most) to travel in messages.
+// An avatar: an emoji (or the initial), or a photo, made tiny (64 px, 16 colours, 1.5 KB at most) to
+// travel in messages. Used for one's profile and for a group's picture. onChange(emoji, photo).
+// For a group, the camera is the back one ("Take a photo") rather than a selfie.
+function picChooser(chosen, photo, onChange, { selfie = true } = {}) {
   const note = h("p", { class: "hint", role: "status" });
   const take = async (input) => {
     const f = input.files[0];
@@ -3427,27 +3449,39 @@ function profileCard() {
       note.textContent = "";
       picks.querySelectorAll(".pick").forEach((x) => { x.classList.remove("on"); x.setAttribute("aria-checked", "false"); });
       photoTile.classList.add("on"); photoTile.setAttribute("aria-checked", "true");
-      drawPhotoTile(); drawHead();
+      drawPhotoTile(); onChange(chosen, photo);
     } catch (e) { note.textContent = errText(e); }
   };
-  // Two ways: a selfie (the front camera) or a picture of the phone.
+  // Two ways: the camera (a selfie for one's profile) or a picture of the phone.
   const pickFile = h("input", { type: "file", accept: "image/*", hidden: true, onchange: () => take(pickFile) });
-  const selfieFile = h("input", { type: "file", accept: "image/*", capture: "user", hidden: true, onchange: () => take(selfieFile) });
+  const selfieFile = h("input", { type: "file", accept: "image/*", capture: selfie ? "user" : "environment", hidden: true, onchange: () => take(selfieFile) });
   const ways = h("div", { class: "actions photo-ways", hidden: true },
-    canCamera() ? h("button", { type: "button", onclick: () => { window.EchoAndroid?.frontCamera?.(true); selfieFile.click(); } }, icon("camera", "inline"), t("profile.selfie")) : null,
+    canCamera() ? h("button", { type: "button", onclick: () => { window.EchoAndroid?.frontCamera?.(selfie); selfieFile.click(); } }, icon("camera", "inline"), t(selfie ? "profile.selfie" : "group.takePhoto")) : null,
     h("button", { type: "button", onclick: () => { window.EchoAndroid?.frontCamera?.(false); pickFile.click(); } }, icon("image", "inline"), t("profile.choosePhoto")));
   const photoTile = h("button", { type: "button", class: `pick photo-pick${photo ? " on" : ""}`, role: "radio", "aria-checked": photo ? "true" : "false", "aria-label": t("profile.photo"),
     onclick: () => { if (canCamera()) ways.hidden = !ways.hidden; else pickFile.click(); } });
   const drawPhotoTile = () => photoTile.replaceChildren(...(photo ? [h("img", { src: `data:image/png;base64,${photo}`, alt: "" })] : [icon("camera"), h("span", { class: "photo-pick-label" }, t("profile.photo"))]));
   drawPhotoTile();
-  const picks = avatarPicker(photo ? undefined : chosen, (a) => { chosen = a; photo = null; photoTile.classList.remove("on"); photoTile.setAttribute("aria-checked", "false"); drawPhotoTile(); drawHead(); }, { none: true });
+  const picks = avatarPicker(photo ? undefined : chosen, (a) => { chosen = a; photo = null; photoTile.classList.remove("on"); photoTile.setAttribute("aria-checked", "false"); drawPhotoTile(); onChange(chosen, photo); }, { none: true });
   picks.prepend(photoTile);
+  return [picks, ways, pickFile, selfieFile, note];
+}
+
+function profileCard() {
+  const name = h("input", { id: "pname", maxlength: 40, value: client.me.name, autocomplete: "given-name" });
+  let chosen = client.me.avatar || null;
+  let photo = client.me.photo || null; // base64 PNG, or null
+  const saved = h("p", { class: "ok-text", hidden: true }, t("settings.saved"));
+  const head = h("span", {});
+  const drawHead = () => head.replaceChildren(avatar(client.me.name, photo ? `data:image/png;base64,${photo}` : chosen, { big: true }));
+  drawHead();
+  const chooser = picChooser(chosen, photo, (a, d) => { chosen = a; photo = d; drawHead(); });
   return h("section", { class: "card profile" },
     h("div", { class: "profile-head" }, head,
       h("div", {}, h("p", { class: "row-title" }, client.me.name), h("p", { class: "hint" }, t("settings.profileHint")))),
     h("label", { for: "pname" }, t("settings.firstName")), name,
     h("p", { class: "label" }, t("common.avatar")),
-    picks, ways, pickFile, selfieFile, note,
+    ...chooser,
     h("button", { class: "primary", onclick: async () => { await client.setProfile({ name: name.value.trim(), avatar: chosen, photo }); saved.hidden = false; go({ name: "security" }); } }, t("settings.save")),
     saved,
     h("p", { class: "hint" }, t("settings.profileChangeHint")));

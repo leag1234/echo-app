@@ -254,6 +254,10 @@ export default {
 
   // --- groups -----------------------------------------------------------------------------------
   "group.nameLabel": "Groepsnaam",
+  "group.picture": "Groepsafbeelding",
+  "group.addPicture": "Afbeelding toevoegen",
+  "group.takePhoto": "Foto maken",
+  "group.pictureHint": "Iedereen in de groep ziet hem. Alleen jij, die de groep hebt gemaakt, kunt hem wijzigen.",
   "group.namePlaceholder": "Bijv. Familie, Buren…",
   "group.addContacts": "Je contacten toevoegen",
   "group.create": "Groep maken",

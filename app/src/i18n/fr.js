@@ -255,6 +255,10 @@ export default {
 
   // --- groups -----------------------------------------------------------------------------------
   "group.nameLabel": "Nom du groupe",
+  "group.picture": "Image du groupe",
+  "group.addPicture": "Ajouter une image",
+  "group.takePhoto": "Prendre une photo",
+  "group.pictureHint": "Tout le groupe la voit. Vous seul, qui avez créé le groupe, pouvez la changer.",
   "group.namePlaceholder": "Ex. Famille, Voisins…",
   "group.addContacts": "Ajouter vos contacts",
   "group.create": "Créer le groupe",

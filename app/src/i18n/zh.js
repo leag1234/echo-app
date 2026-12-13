@@ -255,6 +255,10 @@ export default {
 
   // --- groups -----------------------------------------------------------------------------------
   "group.nameLabel": "群组名称",
+  "group.picture": "群组头像",
+  "group.addPicture": "添加头像",
+  "group.takePhoto": "拍照",
+  "group.pictureHint": "群组里的每个人都能看到。只有创建群组的你可以更改。",
   "group.namePlaceholder": "例如：家人、邻居…",
   "group.addContacts": "添加联系人",
   "group.create": "创建群组",

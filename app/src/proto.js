@@ -342,6 +342,8 @@ function cleanPaid(o) {
 // A profile photo: a small palette PNG in base64 (1.5 KB at most, a little more allowed), nothing else.
 const cleanPic = (d) => (typeof d === "string" && d.length <= 2800 && d.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+=*$/.test(d) ? d : null);
 export { cleanPic };
+// A group's picture: an emoji or a tiny PNG (like a profile photo), with a version number.
+const cleanGroupPic = (g) => (g && typeof g === "object" && Number.isFinite(g.v) && g.v > 0 ? { a: cleanAvatar(g.a) || null, d: cleanPic(g.d), v: g.v } : null);
 // People named with "@" in a group message: their person keys (16 hex), so each one's Echo can tell them.
 const cleanMentions = (a) => { const x = Array.isArray(a) ? [...new Set(a.filter((k) => typeof k === "string" && /^[0-9a-f]{16}$/.test(k)))].slice(0, 50) : []; return x.length ? x : undefined; };
 // A message deleted by its author: what it said, showed or carried goes; "Message deleted" stays in its place.
@@ -500,6 +502,9 @@ function cleanPayloadOf(m, now) {
   }
   if (m.t === "prof") { // one's avatar (emoji or photo), for every conversation, existing ones included
     return Number.isFinite(m.v) && m.v > 0 ? { id: m.id, ts, t: m.t, a: cleanAvatar(m.a) || null, d: cleanPic(m.d), v: m.v } : null;
+  }
+  if (m.t === "gpic") { // a group's picture (emoji or tiny photo), set by its creator
+    return Number.isFinite(m.v) && m.v > 0 ? { id: m.id, ts, t: m.t, ...cleanGroupPic(m) } : null;
   }
   if (m.t === "gone") {
     const to = Array.isArray(m.to) ? m.to.slice(0, 200).map(cleanRef).filter(Boolean) : [];
@@ -1306,7 +1311,7 @@ export class Client {
       const kp = await generateKeyPackageWithKey({ credential, signatureKeyPair: sig, cipherSuite: impl });
       const kpMsg = encode(mlsMessageEncoder, { keyPackage: kp.publicPackage, wireformat: wireformats.mls_key_package, version: protocolVersions.mls10 });
       entries.push({
-        groupId: gid, creator: hex(getGroupMembers(state)[0].signaturePublicKey), kind: conv.kind, name: conv.name, tag: conv.tag,
+        groupId: gid, creator: hex(getGroupMembers(state)[0].signaturePublicKey), kind: conv.kind, name: conv.name, tag: conv.tag, pic: conv.pic || undefined,
         peerName: conv.peerName, label: conv.label, contact: conv.contact, relays: conv.relays, role: conv.role, verified: conv.verified, code: conv.code,
         messages: conv.messages.map(({ evt, ...m }) => m),
         kp: b64(encode(keyPackageEncoder, kp.publicPackage)), priv: b64(encode(privateKeyPackageEncoder, kp.privatePackage)),
@@ -1419,7 +1424,7 @@ export class Client {
         .map((m) => ({ ...cleanArchived(m), kind: ["system", "group-invite", "dm-invite"].includes(m.kind) ? "system" : undefined, ...cleanSysKey(m) }))
         .map((m) => (m.kind === "system" && typeof m.text !== "string" && !m.key ? { ...m, key: "system.groupInviteArchived", params: {}, text: this.t("system.groupInviteArchived") } : m));
       link.pending.push({
-        groupId: e.groupId, creator: e.creator, kind: e.kind, name: nameStr(e.name, 60), tag: e.tag, peerName: nameStr(e.peerName, 40), label: nameStr(e.label, 60),
+        groupId: e.groupId, creator: e.creator, kind: e.kind, name: nameStr(e.name, 60), tag: e.tag, pic: e.kind === "group" ? cleanGroupPic(e.pic) : null, peerName: nameStr(e.peerName, 40), label: nameStr(e.label, 60),
         contact: null, relays: hosts(e.relays).length ? hosts(e.relays) : this.relaysNow(), role: e.role === "creator" ? "member" : str(e.role, 10),
         verified: e.verified === true, code: str(e.code, 40), messages, kp: e.kp, priv: e.priv, at: Date.now(),
       });
@@ -1455,6 +1460,7 @@ export class Client {
       if (hex(state.groupContext.groupId) !== p.groupId || hex(getGroupMembers(state)[0].signaturePublicKey) !== p.creator) return true;
       const conv = await this.newConv(state, { kind: p.kind, name: p.name, tag: p.tag, peerName: p.peerName, relays: p.relays, role: p.role, label: p.label });
       conv.viaLink = link.id;
+      if (p.pic && !conv.pic) conv.pic = p.pic;
       conv.messages = [...p.messages, this.sysMsg("system.historyRestored", { device: link.label })];
       if (p.verified && p.code === conv.code) conv.verified = true;
       await this.resubscribe();
@@ -2582,6 +2588,31 @@ export class Client {
     conv.memberByIndex = Object.fromEntries(list.map((m) => [m.index, { name: m.name, key: m.key.slice(0, 16), person: m.person.slice(0, 16), dev: m.dev, avatar: m.avatar, bot: !!m.bot }]));
     this.applyProfiles(conv);
     if (this.me?.profV && conv.profKey !== this.profKey(conv)) setTimeout(() => this.enqueue(() => this.sendProfile(conv)), 0);
+    if (conv.pic && conv.kind === "group" && conv.myPerson === this.creatorPerson(conv) && conv.picKey !== this.picKey(conv)) setTimeout(() => this.enqueue(() => this.sendGroupPic(conv)), 0);
+  }
+
+  // --- a group's picture ---------------------------------------------------------------------------
+  // Set by the group's creator, sent as a "gpic" message (the photo inline, like a profile photo), and
+  // sent again when someone joins: newcomers do not see older messages.
+  creatorPerson(conv) { return conv.people?.find((p) => p.creator)?.person || null; }
+  picKey(conv) { return `${conv.pic?.v || 0}|${conv.people?.length || 0}`; }
+  async sendGroupPic(conv) {
+    if (!conv?.pic || conv.removed || conv.left || !this.convs.includes(conv)) return;
+    const key = this.picKey(conv);
+    if (conv.picKey === key) return;
+    conv.picKey = key;
+    await this._sendControl(conv, { t: "gpic", a: conv.pic.a, d: conv.pic.d, v: conv.pic.v });
+  }
+  async setGroupPic(convId, { avatar, photo }) {
+    return this.enqueue(async () => {
+      const conv = this.convs.find((c) => c.id === convId);
+      if (!conv || conv.kind !== "group" || conv.removed || conv.left || conv.myPerson !== this.creatorPerson(conv)) return false;
+      const a = cleanAvatar(avatar) || null, d = cleanPic(photo);
+      conv.pic = { a: d ? null : a, d, v: Math.max(Date.now(), (conv.pic?.v || 0) + 1) };
+      await this.sendGroupPic(conv);
+      await this.save();
+      return true;
+    });
   }
 
   // --- avatar (emoji or photo) in every conversation ------------------------------------------------
@@ -2681,7 +2712,7 @@ export class Client {
       // again, later); the sender's, inside the encryption, is. Too old: never shown (2 minutes of clock skew).
       if (m.x && now - m.ts > (this.strictDeliveryMs ?? 20000) + 120000) return;
       if (m.t === "dm-invite" || m.t === "dm-stale") return this.onDm(conv, sender, m, res.newState);
-      if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "paid", "pay-close", "loc-update", "strict", "gone", "push", "call", "prof", "rejoin"].includes(m.t)) return this.onMeta(conv, sender, m);
+      if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "paid", "pay-close", "loc-update", "strict", "gone", "push", "call", "prof", "gpic", "rejoin"].includes(m.t)) return this.onMeta(conv, sender, m);
       // Ids are chosen by senders: de-duplicate per sender key, so nobody can shadow someone else's message.
       const uid = `${sender?.key || "?"}:${m.id}`;
       if (conv.messages.some((x) => x.uid === uid)) return;
@@ -2802,6 +2833,15 @@ export class Client {
       this.applyProfiles(conv);
       // Changed on another of our devices: here too.
       if (mine && m.v > (this.me.profV || 0)) { this.me = { ...this.me, avatar: m.a, photo: m.d, profV: m.v }; this.store.set("me", this.me); }
+      this.save();
+      return;
+    }
+    if (m.t === "gpic") {
+      // Only the person who created the group (any of their devices) sets its picture.
+      if (conv.kind !== "group" || !sender?.person || sender.person !== this.creatorPerson(conv)) return;
+      if ((conv.pic?.v || 0) >= m.v) return;
+      conv.pic = { a: m.a, d: m.d, v: m.v };
+      if (mine) conv.picKey = this.picKey(conv);
       this.save();
       return;
     }
