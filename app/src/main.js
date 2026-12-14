@@ -2138,7 +2138,9 @@ function renderChat() {
     ongoingCallBanner(c),
     messageList([...c.messages, ...scheduledItems(c)], { group, conv: c }),
     c.removed || c.blocked ? null : commandChips(c),
-    c.left && !c.removed
+    !client.onNet(c)
+      ? h("p", { class: "hint removed off-net" }, t(client.tor ? "tor.pausedClear" : "tor.pausedTor"))
+      : c.left && !c.removed
       ? h("p", { class: "hint removed" }, t("group.youLeft"))
       : c.blocked
       ? h("p", { class: "hint removed" }, t("bot.blocked"), " ", h("button", { class: "link", onclick: async () => { await client.setBlocked(c.id, false); render(); } }, t("bot.unblock")))
@@ -2281,7 +2283,7 @@ let calls = null;
 function callButtons(c) {
   if (c.removed || c.left || !window.RTCPeerConnection) return null;
   if (c.kind === "direct" ? c.people?.some((p) => p.bot && !p.me) : c.kind !== "group" || !c.people || c.people.length < 2 || c.people.length > GROUP_MAX) return null;
-  if (client.tor) return null; // a direct connection would reveal the IP address
+  if (client.tor || !client.onNet(c)) return null; // a direct connection would reveal the IP address
   const busy = !!calls?.call;
   return [
     h("button", { type: "button", class: "icon-btn call-btn", disabled: busy, "aria-label": t("call.audio"), title: t("call.audio"), onclick: () => calls.start(c.id, false) }, icon("phone")),
@@ -3736,8 +3738,8 @@ function ringtoneCard() {
 // Files, photos and voice messages are off in Tor mode, except when every request goes through Tor
 // (the Android app with Tor inside).
 const filesOffTor = () => client.tor && !client.torProxied;
-// Tor mode: every connection goes to onion relays only. In the Android app, Tor runs inside Echo and the
-// whole page goes through it; in a browser, it is meant for Tor Browser.
+// Tor mode. In the Android app, Tor runs inside Echo and the whole page goes through it (onion relays and
+// ordinary ones, through Tor); in a browser, it is meant for Tor Browser (onion relays only).
 function torCard() {
   const on = client.tor;
   const app = inApp && !!window.EchoTor;
@@ -3748,7 +3750,7 @@ function torCard() {
     h("ul", { class: "plain strict-list" }, h("li", {}, t(k("tor.point1"))), h("li", {}, t(k("tor.point2"))), h("li", {}, t(k("tor.point3")))),
     h("button", { class: on ? "danger-btn" : "", onclick: async () => {
       const yes = await ask(on ? { title: t("tor.askOffTitle"), lines: [t("tor.askOff1"), t("tor.askOff2")], ok: t("tor.turnOff"), danger: true }
-        : { title: t("tor.askOnTitle"), lines: [t("tor.askOn1"), t("tor.askOn2")], ok: t("tor.turnOn") });
+        : { title: t("tor.askOnTitle"), lines: [t("tor.askOn1"), t(k("tor.askOn2"))], ok: t("tor.turnOn") });
       if (!yes) return;
       await client.setPrefs({ tor: !on });
       if (app) window.EchoTor.mode(!on); // the app starts or stops Tor, then reloads the page

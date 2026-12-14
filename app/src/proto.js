@@ -694,12 +694,22 @@ export class Client {
     // In the Android app, Tor mode sends every request of the page through Tor (EchoTor.java): files can
     // then go to the file servers through Tor too. In Tor Browser as well, but there Echo cannot tell.
     this.torProxied = this.tor && globalThis.OC_TOR_PROXIED === true;
-    const relays = this.tor ? new Set(ONION_RELAYS)
-      : new Set([...DEFAULT_RELAYS, ...this.convs.flatMap((c) => c.relays || []), ...this.joins.flatMap((j) => j.relays)].filter((u) => !u.endsWith(".onion")));
+    // With every request through Tor (the Android app), Tor mode also uses the ordinary relays, reached
+    // through Tor: the relays see a Tor exit, not the person. Elsewhere (Tor Browser), onion relays only.
+    const known = [...this.convs.flatMap((c) => c.relays || []), ...this.joins.flatMap((j) => j.relays || [])];
+    const relays = this.tor && !this.torProxied ? new Set(ONION_RELAYS)
+      : this.tor ? new Set([...ONION_RELAYS, ...DEFAULT_RELAYS, ...known])
+      : new Set([...DEFAULT_RELAYS, ...known].filter((u) => !u.endsWith(".onion")));
     this.pool = new Pool([...relays], {
       onEvent: (evt) => this.enqueue(() => this.onEvent(evt)),
       onStatus: (s) => this.onRelayStatus?.(s),
     });
+    // Nothing goes out for a conversation of the other network (see onNet): a relay must never see the
+    // same connection use a conversation started in Tor mode and one started outside it.
+    for (const fn of ["publish", "publishAny"]) {
+      const orig = this.pool[fn].bind(this.pool);
+      this.pool[fn] = (evt, ...rest) => (this.offNetEvent(evt) ? Promise.resolve([]) : orig(evt, ...rest));
+    }
     // Through Tor, a relay's "OK" can take well over 8 s to come back (behind the backlog it sends).
     if (this.tor) this.pool.okTimeoutMs = 45000;
     // Moved to the Echo app (transfer.js): this copy stays still, the app goes on with the same keys.
@@ -708,7 +718,7 @@ export class Client {
     this.pool.start();
     await this.resubscribe();
     // Zero wait: a welcome back that no relay confirmed (the app was closed too soon) goes out again.
-    for (const j of this.joins.filter((j) => j.welcomeBack)) {
+    for (const j of this.joins.filter((j) => j.welcomeBack && this.onNet(j))) {
       this.pool.publishAny(j.welcomeBack).then((acks) => this.enqueue(async () => {
         if (!acks.some((a) => a.ok)) return;
         j.publishedOn = acks.filter((a) => a.ok).map((a) => a.relay);
@@ -716,7 +726,7 @@ export class Client {
         await this.save();
       }));
     }
-    for (const c of this.convs) if (c.myIndex === 0 && c.requests?.length) this.scheduleFlush(c);
+    for (const c of this.convs) if (c.myIndex === 0 && c.requests?.length && this.onNet(c)) this.scheduleFlush(c);
     // Key refresh once the backlog from the relays has been processed.
     this.maintenanceTimer = setTimeout(() => this.convs.forEach((c) => this.enqueue(() => this.maintainKeys(c))), 15000);
     // Messages written to be sent later: checked every 15 s (and right after the backlog).
@@ -756,7 +766,7 @@ export class Client {
   //   arrive close together into ONE commit (Remove + Add for each): a group of 1,000 people
   //   renewing daily costs the creator a few dozen commits per day, not 1,000.
   async maintainKeys(conv) {
-    if (!conv || conv.removed) return;
+    if (!conv || conv.removed || !this.onNet(conv)) return; // the other network's: waits
     if (conv.buffer?.length) this.checkBehind(conv);
     if (Date.now() - (conv.keysRefreshed || conv.created) < this.updateIntervalMs) return;
     if (conv.myIndex === 0) {
@@ -1282,7 +1292,7 @@ export class Client {
       const secret = bytes(j.secret), kp = bytes(j.kp), priv = bytes(j.priv);
       if (!secret || !kp || !priv || this.joins.some((x) => x.welcomeTag === j.welcomeTag)) continue;
       this.joins.push({
-        ...j, secret, kp, priv, status: "waiting", movedFrom: link.label,
+        ...j, secret, kp, priv, status: "waiting", movedFrom: link.label, net: j.net === "tor" || j.net === "clear" ? j.net : undefined,
         relays: hosts(j.relays).length ? hosts(j.relays) : this.relaysNow(),
         outbox: Array.isArray(j.outbox) ? j.outbox.filter((m) => m && typeof m.text === "string").slice(0, 100) : [],
       });
@@ -1316,7 +1326,7 @@ export class Client {
       const kpMsg = encode(mlsMessageEncoder, { keyPackage: kp.publicPackage, wireformat: wireformats.mls_key_package, version: protocolVersions.mls10 });
       entries.push({
         groupId: gid, creator: hex(getGroupMembers(state)[0].signaturePublicKey), kind: conv.kind, name: conv.name, nameV: conv.nameV || undefined, tag: conv.tag, pic: conv.pic || undefined,
-        peerName: conv.peerName, label: conv.label, contact: conv.contact, relays: conv.relays, role: conv.role, verified: conv.verified, code: conv.code,
+        peerName: conv.peerName, label: conv.label, contact: conv.contact, relays: conv.relays, net: this.netOf(conv), role: conv.role, verified: conv.verified, code: conv.code,
         messages: conv.messages.map(({ evt, ...m }) => m),
         kp: b64(encode(keyPackageEncoder, kp.publicPackage)), priv: b64(encode(privateKeyPackageEncoder, kp.privatePackage)),
       });
@@ -1429,7 +1439,7 @@ export class Client {
         .map((m) => (m.kind === "system" && typeof m.text !== "string" && !m.key ? { ...m, key: "system.groupInviteArchived", params: {}, text: this.t("system.groupInviteArchived") } : m));
       link.pending.push({
         groupId: e.groupId, creator: e.creator, kind: e.kind, name: nameStr(e.name, 60), nameV: Number.isFinite(e.nameV) && e.nameV > 0 ? e.nameV : undefined, tag: e.tag, pic: e.kind === "group" ? cleanGroupPic(e.pic) : null, peerName: nameStr(e.peerName, 40), label: nameStr(e.label, 60),
-        contact: null, relays: hosts(e.relays).length ? hosts(e.relays) : this.relaysNow(), role: e.role === "creator" ? "member" : str(e.role, 10),
+        contact: null, relays: hosts(e.relays).length ? hosts(e.relays) : this.relaysNow(), net: e.net === "tor" || e.net === "clear" ? e.net : undefined, role: e.role === "creator" ? "member" : str(e.role, 10),
         verified: e.verified === true, code: str(e.code, 40), messages, kp: e.kp, priv: e.priv, at: Date.now(),
       });
     }
@@ -1462,7 +1472,7 @@ export class Client {
       link.pending = link.pending.filter((x) => x !== p);
       // The conversation announced by our own device, created by the person it said.
       if (hex(state.groupContext.groupId) !== p.groupId || hex(getGroupMembers(state)[0].signaturePublicKey) !== p.creator) return true;
-      const conv = await this.newConv(state, { kind: p.kind, name: p.name, tag: p.tag, peerName: p.peerName, relays: p.relays, role: p.role, label: p.label });
+      const conv = await this.newConv(state, { kind: p.kind, name: p.name, tag: p.tag, peerName: p.peerName, relays: p.relays, net: this.netOf(p), role: p.role, label: p.label });
       conv.viaLink = link.id;
       if (p.pic && !conv.pic) conv.pic = p.pic;
       if (p.nameV && !conv.nameV) conv.nameV = p.nameV;
@@ -1559,7 +1569,7 @@ export class Client {
         const sig = await this.cs(suite).impl.signature.keygen();
         const f = b64u.enc((await sha256(sig.publicKey)).slice(0, 16));
         rec = {
-          id: hex(rand(6)), label: this.me.name, created: Date.now(), status: "pending", reusable: true, kind: "direct", suite,
+          id: hex(rand(6)), label: this.me.name, created: Date.now(), status: "pending", reusable: true, kind: "direct", suite, net: this.net,
           secret, sig, usedKpHashes: [], invite: { v: inviteVersion(suite), n: this.me.name, s: b64u.enc(secret), f, r: this.relaysNow().map(hostOf), bot: true },
           joinTag: await rendezvousTag(secret, "join"), welcomeTag: await rendezvousTag(secret, "welcome"), helloTag: await rendezvousTag(secret, "hello"),
           outbox: [],
@@ -1904,15 +1914,22 @@ export class Client {
   // --- subscriptions ----------------------------------------------------------------
   async resubscribe() {
     const filters = [];
+    // Conversations, invitations and joins of the other network (Tor or not): neither watched nor used.
+    const off = new Set();
+    for (const i of this.invites.filter((i) => !this.onNet(i))) [i.joinTag, i.welcomeTag, i.helloTag].forEach((x) => x && off.add(x));
+    for (const j of this.joins.filter((j) => !this.onNet(j))) [j.welcomeTag, j.helloTag].forEach((x) => x && off.add(x));
+    for (const c of this.convs.filter((c) => !this.onNet(c))) [c.tag, this.ctlTag(c), c.rejoin?.wt].forEach((x) => x && off.add(x));
+    this.offTags = off;
+    const invites = this.invites.filter((i) => this.onNet(i)), joins = this.joins.filter((j) => this.onNet(j));
     // Used invites stay watched for a week, to detect and refuse a second use of the link.
     const week = 7 * 86400 * 1000;
-    for (const i of this.invites.filter((i) => i.status === "pending" || Date.now() - i.created < week))
+    for (const i of invites.filter((i) => i.status === "pending" || Date.now() - i.created < week))
       filters.push({ kinds: [KIND], "#h": [i.joinTag], since: Math.floor(i.created / 1000) - 600 });
-    for (const j of this.joins.filter((j) => j.status === "waiting"))
+    for (const j of joins.filter((j) => j.status === "waiting"))
       filters.push({ kinds: [KIND], "#h": [j.welcomeTag, j.helloTag].filter(Boolean), since: Math.floor(j.created / 1000) - 30 * 86400 });
-    for (const j of this.joins.filter((j) => j.zw && j.status === "joined" && Date.now() - j.created < week))
+    for (const j of joins.filter((j) => j.zw && j.status === "joined" && Date.now() - j.created < week))
       filters.push({ kinds: [KIND], "#h": [j.welcomeTag], since: Math.floor(j.created / 1000) - 600 });
-    for (const c of this.convs)
+    for (const c of this.convs.filter((c) => this.onNet(c)))
       filters.push({ kinds: [KIND, EPH_KIND], "#h": [c.tag, this.ctlTag(c), c.rejoin?.wt].filter(Boolean), since: Math.floor(c.created / 1000) - 3 * 86400 });
     for (const l of this.links)
       filters.push({ kinds: [KIND], "#h": [l.tagIn, l.wtIn], since: Math.floor(l.created / 1000) - 600 });
@@ -1958,7 +1975,7 @@ export class Client {
     const now = Date.now();
     const rec = {
       id: hex(rand(6)), label: label || contact?.name || this.t("default.invitation"), contact: contact || null, created: now,
-      status: "pending", secret, invite: inv, suite, kind: group ? "group" : "direct", groupConvId: group?.id || null,
+      status: "pending", secret, invite: inv, suite, kind: group ? "group" : "direct", groupConvId: group?.id || null, net: this.net,
       joinTag: await rendezvousTag(secret, "join"), welcomeTag: await rendezvousTag(secret, "welcome"),
       helloTag: await rendezvousTag(secret, "hello"),
       kp: kp && encode(keyPackageEncoder, kp.publicPackage), priv: kp && encode(privateKeyPackageEncoder, kp.privatePackage),
@@ -2008,14 +2025,29 @@ export class Client {
     return this.peeks.get(tag);
   }
 
-  // Relays for what this device creates now (invitations, groups).
-  relaysNow() { return this.tor ? ONION_RELAYS : DEFAULT_RELAYS; }
-  // The invitation and this device must be on the same network (Tor or not), else nothing would arrive,
-  // or answering would leave Tor.
+  // Relays for what this device creates now (invitations, groups). In the Android app's Tor mode, the
+  // onion relays and the ordinary ones (through Tor): people outside Tor mode can answer its invitations.
+  relaysNow() { return this.tor ? (this.torProxied ? [...ONION_RELAYS, ...DEFAULT_RELAYS] : ONION_RELAYS) : DEFAULT_RELAYS; }
+  // Can this device answer the invitation from where it is? Outside Tor mode it needs an ordinary relay;
+  // in Tor Browser an onion one (anything else would leave Tor); the Android app in Tor mode reaches both.
   networkMismatch(inv) {
-    const needsTor = inviteNeedsTor(inv);
-    return needsTor && !this.tor ? "needsTor" : !needsTor && this.tor ? "needsClearnet" : null;
+    const r = Array.isArray(inv?.r) && inv.r.length ? inv.r : null; // none: the default relays
+    const onion = !!r?.some((h) => h.endsWith(".onion")), clear = !r || r.some((h) => !h.endsWith(".onion"));
+    if (!this.tor) return clear ? null : "needsTor";
+    if (this.torProxied) return null;
+    return onion ? null : "needsClearnet";
   }
+  // Which network a conversation, invitation or join belongs to: the one it was made on ("tor" or
+  // "clear"; before it was stored, a conversation of onion relays only was made in Tor mode). A device
+  // only uses those of its current network: the others wait, unsubscribed, nothing sent.
+  get net() { return this.tor ? "tor" : "clear"; }
+  netOf(x) {
+    if (x?.net === "tor" || x?.net === "clear") return x.net;
+    const r = x?.relays || x?.invite?.r || [];
+    return r.length && r.every((u) => u.endsWith(".onion")) ? "tor" : "clear";
+  }
+  onNet(x) { return this.netOf(x) === this.net; }
+  offNetEvent(evt) { return !!this.offTags?.size && !!evt?.tags?.some((t) => t[0] === "h" && this.offTags.has(t[1])); }
 
   // --- Bob: accept an invitation, optionally with a first reply ------------------------------------
   async acceptInvite(inv, { reply } = {}) {
@@ -2044,7 +2076,7 @@ export class Client {
         if (zw) return zw;
       }
       const join = {
-        id: hex(rand(6)), created: Date.now(), status: "waiting", secret, inviterName: inv.n, fpr: inv.f, relays, bot: !!inv.bot, suite,
+        id: hex(rand(6)), created: Date.now(), status: "waiting", secret, inviterName: inv.n, fpr: inv.f, relays, net: this.net, bot: !!inv.bot, suite,
         welcomeTag: await rendezvousTag(secret, "welcome"), helloTag,
         hello: this.peeks.get(helloTag)?.hello || null, kpHash: hex(await sha256(kpMsg)),
         kp: encode(keyPackageEncoder, kp.publicPackage), priv: encode(privateKeyPackageEncoder, kp.privatePackage),
@@ -2189,7 +2221,7 @@ export class Client {
     conv.messages.push(this.sysMsg("system.peerReadsLater", { name: hello.n || inv.n }));
     // Kept for a week: a refusal (the link was already used by someone else) arrives on the welcome tag.
     const join = {
-      id: hex(rand(6)), created: Date.now(), status: "joined", zw: true, secret, inviterName: inv.n, fpr: inv.f, relays, suite,
+      id: hex(rand(6)), created: Date.now(), status: "joined", zw: true, secret, inviterName: inv.n, fpr: inv.f, relays, net: this.net, suite,
       welcomeTag: await rendezvousTag(secret, "welcome"), helloTag, hello, kpHash: wHash, convId: conv.id, publishedOn: acks.filter((a) => a.ok).map((a) => a.relay), outbox: [],
     };
     if (!join.publishedOn.length) join.welcomeBack = evt;
@@ -2440,10 +2472,10 @@ export class Client {
   }
 
   // --- conversations -------------------------------------------------------------------------
-  async newConv(state, { kind, name, tag, peerName, relays, role, label, contact }) {
+  async newConv(state, { kind, name, tag, peerName, relays, role, label, contact, net }) {
     const conv = {
       id: hex(rand(6)), kind, name: name || null, created: Date.now(), peerName, label, contact: contact || null,
-      role, relays, messages: [], verified: false,
+      role, relays, net: net || this.net, messages: [], verified: false,
       tag: tag || hex(await mlsExporter(state.keySchedule.exporterSecret, "oc/v1/nostr-tag", new Uint8Array(0), 16, this.csOf(state).impl)),
     };
     this.setState(conv, state);
