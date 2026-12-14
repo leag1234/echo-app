@@ -769,6 +769,7 @@ export default {
   "call.groupNote": "Group calls go straight between devices, with no server: every participant sees the others' IP addresses. The picture is small on purpose, to fit a mobile network.",
   "call.groupPeople": "{n} people",
   "call.groupLine": "Group call · {dur}",
+  "call.relayedBy": "relayed by {name}",
   "call.groupMissed": "Missed group call ({name})",
   "call.groupNoAnswer": "Group call: nobody joined",
   "call.groupIncomingNotif": "{name} is calling in {group}",

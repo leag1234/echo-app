@@ -761,6 +761,7 @@ export default {
   "call.groupNote": "Gruppenanrufe laufen direkt zwischen den Geräten, ohne Server: Alle Teilnehmenden sehen die IP-Adressen der anderen. Das Bild ist absichtlich klein, damit es über Mobilfunk passt.",
   "call.groupPeople": "{n} Personen",
   "call.groupLine": "Gruppenanruf · {dur}",
+  "call.relayedBy": "über {name}",
   "call.groupMissed": "Verpasster Gruppenanruf ({name})",
   "call.groupNoAnswer": "Gruppenanruf: niemand ist beigetreten",
   "call.groupIncomingNotif": "{name} ruft in {group} an",

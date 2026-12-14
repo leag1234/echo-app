@@ -43,6 +43,20 @@ const JOIN_WAIT_MS = 45000; // joined, and nobody connected after that: the call
 // learn from these who is in the call, and can join. Not heard for 90 s: gone.
 const HERE_EVERY_MS = 40000;
 const HERE_FRESH_MS = 90000;
+// Video only to those who show it: each screen shows the video of the last people who spoke (at most
+// VIDEO_SLOTS), the others as their picture, and tells each participant, over a data channel of their own
+// connection, whether it shows them. Nobody's video is sent where it is not shown (nor to a screen that is
+// hidden): with six or more people, that is most of the uplink.
+export const VIDEO_SLOTS = 4;
+const SPOKE_LEVEL = 0.02; // audio level (0 to 1) above which someone is speaking
+const SHOWN_MIN_MS = 4000; // shown at least that long before giving way to someone who spoke since
+// Relaying through a participant: when two participants cannot reach each other, a third one connected to
+// both forwards the audio of each to the other, on spare audio lines every connection has from the start
+// (RELAY_SLOTS, nothing sent on them otherwise). Audio only. The relay is in the call anyway (it hears
+// both directly); it forwards what it receives, re-encoded, over its own encrypted connections.
+export const RELAY_SLOTS = 2;
+const RELAY_AUDIO_BPS = 16000;
+const RELAY_ASK_EVERY_MS = 10000; // asked again while someone in the call stays out of reach
 
 // Does a session description offer an IPv6 address? Echo connects devices directly, with no relay of
 // any kind: between a mobile network (behind the operator's shared IPv4 address) and anything else, that
@@ -58,6 +72,10 @@ function v6Reason(f) {
 
 // What happens in a call, for remote debugging (no addresses, no session descriptions).
 const trace = (...a) => console.info("call:", ...a);
+
+// A group call's relaying bookkeeping: who we cannot reach, who is relayed to us (and by whom), what we
+// relay for others, the relay offers we took.
+const relayState = () => ({ unreachable: new Map(), relayed: new Map(), relaying: [], relayPending: new Map() });
 
 const newCid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -97,7 +115,8 @@ export const TIERS = {
   low: { width: 80, fps: 2, video: 10000, audio: 12000 },
   audio: { width: 80, fps: 1, video: 0, audio: 10000 },
 };
-async function limitSenders(pc, tier = "normal") {
+// wanted: the other side shows our video (else none is sent to it).
+async function limitSenders(pc, tier = "normal", wanted = true) {
   const t = TIERS[tier];
   for (const s of pc.getSenders()) {
     if (!s.track) continue;
@@ -105,9 +124,9 @@ async function limitSenders(pc, tier = "normal") {
     if (!p.encodings?.length) p.encodings = [{}];
     if (s.track.kind === "video") {
       const w = s.track.getSettings?.().width || GROUP_VIDEO.width;
-      Object.assign(p.encodings[0], { active: t.video > 0, maxBitrate: Math.max(t.video, 5000), maxFramerate: t.fps, scaleResolutionDownBy: Math.max(1, w / t.width) });
+      Object.assign(p.encodings[0], { active: t.video > 0 && wanted, maxBitrate: Math.max(t.video, 5000), maxFramerate: t.fps, scaleResolutionDownBy: Math.max(1, w / t.width) });
       p.degradationPreference = "maintain-resolution";
-    } else Object.assign(p.encodings[0], { maxBitrate: t.audio });
+    } else Object.assign(p.encodings[0], { maxBitrate: s.relaying ? Math.min(t.audio, RELAY_AUDIO_BPS) : t.audio });
     try { await s.setParameters(p); } catch (e) { console.warn("call: limits not applied", e); }
   }
 }
@@ -138,6 +157,8 @@ export class Calls {
     this.call = null; // { cid, convId, dir, video, status, peerName, pc, local, remote, started, connected, muted, cameraOff, offer }
     this.ongoing = new Map(); // group calls going on: convId -> { cid, video, people: Map(key -> { name, seen }) }
     client.onCall = (conv, sender, m, mine) => this.onSignal(conv, sender, m, mine);
+    // A hidden screen shows nobody: no video is sent to it meanwhile.
+    try { document.addEventListener("visibilitychange", () => { if (this.call?.group) this.chooseShown(this.call, true); }); } catch {}
     // Forget participants not heard for a while (their app closed without saying goodbye).
     setInterval(() => { if (this.prune()) this.onChange(); }, 15000);
   }
@@ -238,6 +259,7 @@ export class Calls {
     this.stopRing();
     clearInterval(c.here);
     clearInterval(c.adapting);
+    clearInterval(c.watching);
     try { c.pc?.close(); } catch {}
     for (const p of c.peers?.values() || []) { try { p.pc.close(); } catch {} }
     c.local?.getTracks().forEach((tr) => tr.stop());
@@ -311,7 +333,7 @@ export class Calls {
 
   async startGroup(conv, video) {
     const cid = newCid();
-    this.call = { group: true, cid, convId: conv.id, dir: "out", video, status: "starting", peerName: conv.label || conv.name || "", started: Date.now(), peers: new Map() };
+    this.call = { group: true, cid, convId: conv.id, dir: "out", video, status: "starting", peerName: conv.label || conv.name || "", started: Date.now(), peers: new Map(), ...relayState() };
     this.onChange();
     try { this.call.local = await this.media(video, true); } catch (e) { trace("media failed", e?.name, e?.message); this.end("media"); return; }
     if (this.call?.cid !== cid) return;
@@ -336,20 +358,27 @@ export class Calls {
     setTimeout(() => { if (this.call === c && c.status === "joining" && ![...c.peers.values()].some((p) => p.connected)) this.end("failed"); }, JOIN_WAIT_MS);
   }
 
-  // One connection to one other participant.
-  groupPeer(c, sender) {
+  // One connection to one other participant: our audio and video, RELAY_SLOTS spare audio lines (added by
+  // the side that makes the offer, opened both ways by the other), and a data channel (negotiated, id 0)
+  // for what the two say to each other during the call (see onPeerMessage).
+  groupPeer(c, sender, { offerer = false } = {}) {
     const old = c.peers.get(sender.key);
-    if (old) { try { old.pc.close(); } catch {} }
+    if (old) { try { old.pc.close(); } catch {} this.forgetPeer(c, old.key); }
     c.ice ||= drawStun(); // the same two for every connection of this call
     const pc = new RTCPeerConnection({ iceServers: this.client.tor ? [] : c.ice });
-    const p = { key: sender.key, name: sender.name || "", pc, remote: new MediaStream(), connected: false, created: Date.now(), tier: "normal", goodSince: 0 };
+    const p = { key: sender.key, name: sender.name || "", pc, remote: new MediaStream(), connected: false, created: Date.now(), tier: "normal", goodSince: 0, show: true, wanted: true, spoke: 0, shownAt: Date.now(), offerer };
     c.peers.set(sender.key, p);
-    pc.ontrack = (e) => { if (c.peers.get(p.key) !== p) return; p.remote.addTrack(e.track); this.onChange(); };
+    // A spare line's track is someone else's audio, relayed: kept apart (see the "slot" message).
+    pc.ontrack = (e) => { if (c.peers.get(p.key) !== p || this.isSlot(p, e.transceiver)) return; p.remote.addTrack(e.track); this.onChange(); };
     pc.onconnectionstatechange = () => {
       if (this.call !== c || c.peers.get(p.key) !== p) return;
       if (pc.connectionState === "connected" && !p.connected) {
         p.connected = true;
         if (c.status !== "connected") { c.status = "connected"; c.connected = Date.now(); this.stopRing(); }
+        // Reached directly after all: no relay needed for them any more.
+        c.unreachable.delete(p.key);
+        const r = c.relayed.get(p.key);
+        if (r) { c.relayed.delete(p.key); this.sendDc(c.peers.get(r.via), { t: "drop", k: p.key }); }
         this.onChange();
       }
       trace("peer", p.name, pc.connectionState, "ice:", pc.iceConnectionState);
@@ -358,18 +387,51 @@ export class Calls {
         const kind = (c) => `${c.candidateType}/${c.protocol}/${String(c.address || c.ip || "").includes(":") ? "v6" : "v4"}`;
         pc.getStats().then((r) => { const l = [], rm = [], pairs = []; r.forEach((s) => { if (s.type === "local-candidate") l.push(kind(s)); if (s.type === "remote-candidate") rm.push(kind(s)); if (s.type === "candidate-pair") pairs.push(s.state); }); trace("candidates", p.name, "local", [...new Set(l)].join(" "), "| remote", [...new Set(rm)].join(" "), "| pairs", pairs.join(",")); }).catch(() => {});
       }
-      if (pc.connectionState === "failed") {
-        p.failed = true;
-        c.failInfo ||= { name: p.name, us: p.v6us !== false, them: p.v6them !== false };
-        if (!p.v6us || !p.v6them) c.failInfo = { name: p.name, us: !!p.v6us, them: !!p.v6them };
-        this.dropPeer(c, p.key);
-        // Nobody else in the call and never connected: no point waiting (the line says why).
-        if (this.call === c && c.status !== "connected" && !c.peers.size && (c.status === "joining" || (this.client.convs.find((x) => x.id === c.convId)?.people?.length || 0) <= 2)) this.end("failed");
-      }
+      if (pc.connectionState === "failed") this.peerFailed(c, p);
     };
-    for (const tr of c.local.getTracks()) pc.addTrack(tr, c.local);
+    for (const tr of c.local.getTracks()) {
+      const snd = pc.addTrack(tr, c.local);
+      if (tr.kind === "audio") p.audioSender = snd; else p.videoSender = snd;
+    }
+    if (offerer) for (let i = 0; i < RELAY_SLOTS; i++) pc.addTransceiver("audio", { direction: "sendrecv" });
+    p.dc = pc.createDataChannel("echo", { negotiated: true, id: 0 });
+    p.dc.onopen = () => { this.sendDc(p, { t: "want", v: p.show }); if (c.unreachable.size) this.askRelay(c, true); };
+    p.dc.onmessage = (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m && typeof m === "object" && typeof m.t === "string") this.onPeerMessage(c, p, m).catch((x) => console.warn("call: peer message", x));
+    };
     preferCodecs(pc);
     return p;
+  }
+  // A spare audio line (not the one carrying the other's own voice).
+  isSlot(p, tr) { return !!tr && tr.receiver.track?.kind === "audio" && tr.sender !== p.audioSender; }
+  slots(p) { return p.pc.getTransceivers().filter((t) => !t.stopped && t.mid != null && this.isSlot(p, t)); }
+  // Answering: the spare lines of the offer, open both ways.
+  openSlots(p) { for (const t of p.pc.getTransceivers()) if (this.isSlot(p, t) && !t.stopped) { try { t.direction = "sendrecv"; } catch {} } }
+  sendDc(p, m) { if (p?.dc?.readyState === "open") { try { p.dc.send(JSON.stringify(m)); } catch {} } }
+  // The audio track we receive from a participant (their own voice).
+  voiceOf(p) { return p?.pc.getTransceivers().find((t) => t.sender === p.audioSender)?.receiver.track || null; }
+
+  // A connection that could not be made (or broke): dropped, and someone else is asked to relay them.
+  peerFailed(c, p) {
+    if (this.call !== c || c.peers.get(p.key) !== p) return;
+    p.failed = true;
+    c.failInfo ||= { name: p.name, us: p.v6us !== false, them: p.v6them !== false };
+    if (!p.v6us || !p.v6them) c.failInfo = { name: p.name, us: !!p.v6us, them: !!p.v6them };
+    c.unreachable.set(p.key, { name: p.name, since: Date.now() });
+    this.dropPeer(c, p.key);
+    if (this.call !== c) return;
+    // Nobody else in the call and never connected: no point waiting (the line says why).
+    const conv = this.client.convs.find((x) => x.id === c.convId);
+    const others = this.othersInCall(c).filter((k) => !c.unreachable.has(k));
+    if (c.status !== "connected" && !c.peers.size && (c.status === "joining" ? !others.length : (conv?.people?.length || 0) <= 2)) { this.end("failed"); return; }
+    this.askRelay(c, true);
+  }
+  // Who else is in this call, from what the group hears (ring, join, here).
+  othersInCall(c) {
+    const o = this.ongoing.get(c.convId), me = this.client.myKey(this.client.convs.find((x) => x.id === c.convId));
+    return o?.cid === c.cid ? [...o.people.keys()].filter((k) => k !== me) : [];
   }
 
   dropPeer(c, key) {
@@ -377,8 +439,144 @@ export class Calls {
     if (!p) return;
     try { p.pc.close(); } catch {}
     c.peers.delete(key);
+    this.forgetPeer(c, key);
     if (c.status === "connected" && !c.peers.size) { this.end("hangup"); return; } // everyone else left
     this.onChange();
+  }
+  // A connection gone: the relays through it, and the relays we did for it or of it.
+  forgetPeer(c, key) {
+    for (const [y, r] of c.relayed) if (r.via === key) { c.relayed.delete(y); if (!c.unreachable.has(y)) c.unreachable.set(y, { name: r.name, since: Date.now() }); }
+    for (const r of [...c.relaying]) {
+      if (r.x !== key && r.y !== key) continue;
+      try { r.tr.sender.replaceTrack(null); r.tr.sender.relaying = false; } catch {}
+      c.relaying = c.relaying.filter((x) => x !== r);
+      if (r.y === key) this.sendDc(c.peers.get(r.x), { t: "gone", k: key });
+    }
+  }
+
+  // --- relaying through a participant ----------------------------------------------------------------
+  // X cannot reach Y: X asks everyone it is connected to ("need" Y); whoever is connected to Y and has a
+  // spare line towards X answers ("can"); X takes the first ("take"); the relay puts Y's voice on that
+  // line and says which ("slot"). "drop": not needed any more; "gone": Y is no longer reachable from there.
+  askRelay(c, now = false) {
+    if (this.call !== c) return;
+    for (const [y, u] of c.unreachable) {
+      if (c.relayed.has(y)) continue;
+      if (!now && Date.now() - (u.asked || 0) < RELAY_ASK_EVERY_MS) continue;
+      u.asked = Date.now();
+      for (const p of c.peers.values()) if (p.connected) this.sendDc(p, { t: "need", k: y });
+    }
+  }
+  async onPeerMessage(c, p, m) {
+    if (this.call !== c || c.peers.get(p.key) !== p) return;
+    const k = typeof m.k === "string" ? m.k : null;
+    if (m.t === "want") {
+      const v = m.v !== false;
+      if (v === p.wanted) return;
+      p.wanted = v;
+      trace("video to", p.name, v ? "on" : "off");
+      await limitSenders(p.pc, p.tier, p.wanted);
+      return;
+    }
+    if (!k || k === p.key) return;
+    if (m.t === "need") {
+      const y = c.peers.get(k);
+      if (!y?.connected || !this.voiceOf(y) || c.relaying.some((r) => r.x === p.key && r.y === k)) return;
+      if (this.slots(p).some((t) => !t.sender.track)) this.sendDc(p, { t: "can", k });
+      return;
+    }
+    if (m.t === "can") {
+      if (!c.unreachable.has(k) || c.relayed.has(k)) return;
+      const pend = c.relayPending.get(k);
+      if (pend && Date.now() - pend.at < 5000) return; // another one was taken first
+      c.relayPending.set(k, { via: p.key, at: Date.now() });
+      this.sendDc(p, { t: "take", k });
+      return;
+    }
+    if (m.t === "take") {
+      const y = c.peers.get(k), voice = this.voiceOf(y);
+      const tr = this.slots(p).find((t) => !t.sender.track);
+      if (!y?.connected || !voice || !tr) { this.sendDc(p, { t: "gone", k }); return; }
+      tr.sender.relaying = true;
+      await tr.sender.replaceTrack(voice);
+      c.relaying.push({ x: p.key, y: k, tr });
+      await limitSenders(p.pc, p.tier, p.wanted);
+      trace("relaying", y.name, "to", p.name);
+      this.sendDc(p, { t: "slot", k, mid: tr.mid });
+      return;
+    }
+    if (m.t === "slot") {
+      const tr = p.pc.getTransceivers().find((t) => t.mid === m.mid);
+      c.relayPending.delete(k);
+      if (!tr || !this.isSlot(p, tr) || !c.unreachable.has(k) || c.relayed.has(k)) { this.sendDc(p, { t: "drop", k }); return; }
+      // Their name as we know it (not as the relay says).
+      c.relayed.set(k, { key: k, name: c.unreachable.get(k).name, via: p.key, viaName: p.name, mid: m.mid, remote: new MediaStream([tr.receiver.track]) });
+      trace("relayed", c.unreachable.get(k).name, "by", p.name);
+      this.onChange();
+      return;
+    }
+    if (m.t === "drop") {
+      for (const r of c.relaying.filter((r) => r.x === p.key && r.y === k)) {
+        try { await r.tr.sender.replaceTrack(null); r.tr.sender.relaying = false; } catch {}
+        c.relaying = c.relaying.filter((x) => x !== r);
+      }
+      return;
+    }
+    if (m.t === "gone") {
+      if (c.relayPending.get(k)?.via === p.key) c.relayPending.delete(k);
+      if (c.relayed.get(k)?.via === p.key) { c.relayed.delete(k); this.onChange(); }
+    }
+  }
+
+  // --- video only to those who show it ----------------------------------------------------------------
+  // Every second: who is speaking (the level of their audio), then which videos this screen shows: the
+  // last people who spoke, at most VIDEO_SLOTS (this.videoSlots in tests), none while the screen is hidden;
+  // someone shown stays at least SHOWN_MIN_MS. Each is told whether we show them.
+  watch(c) {
+    if (this.call !== c) { clearInterval(c.watching); return; }
+    for (const p of c.peers.values()) {
+      if (!p.connected) continue;
+      const tr = p.pc.getTransceivers().find((t) => t.sender === p.audioSender);
+      const lvl = tr?.receiver.getSynchronizationSources?.()[0]?.audioLevel || 0;
+      if (lvl > SPOKE_LEVEL) p.spoke = Date.now();
+    }
+    this.chooseShown(c);
+    // Someone in the call we have no connection with (their offer never came): out of reach too.
+    if (c.status === "connected" && Date.now() - (c.connected || 0) > 20000) {
+      const o = this.ongoing.get(c.convId);
+      for (const k of this.othersInCall(c)) {
+        if (c.peers.has(k) || c.unreachable.has(k) || c.relayed.has(k)) continue;
+        if (Date.now() - (o.people.get(k)?.seen || 0) > HERE_FRESH_MS) continue;
+        c.unreachable.set(k, { name: o.people.get(k).name, since: Date.now() });
+      }
+    }
+    this.askRelay(c);
+  }
+  chooseShown(c) {
+    if (this.call !== c || !c.video) return;
+    const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+    const slots = this.videoSlots ?? VIDEO_SLOTS, now = Date.now();
+    const live = [...c.peers.values()].filter((p) => p.connected);
+    const recent = (a, b) => b.spoke - a.spoke || a.created - b.created;
+    const shown = hidden ? [] : live.filter((p) => p.show).sort(recent);
+    while (shown.length > slots) shown.pop();
+    if (!hidden) {
+      for (const q of live.filter((p) => !shown.includes(p)).sort(recent)) {
+        if (shown.length < slots) { shown.push(q); continue; }
+        const weakest = shown.filter((w) => now - w.shownAt >= SHOWN_MIN_MS && q.spoke > w.spoke).sort(recent).at(-1);
+        if (weakest) shown.splice(shown.indexOf(weakest), 1, q);
+      }
+    }
+    let changed = false;
+    for (const p of live) {
+      const v = shown.includes(p);
+      if (v === p.show) continue;
+      p.show = v;
+      if (v) p.shownAt = now;
+      this.sendDc(p, { t: "want", v });
+      changed = true;
+    }
+    if (changed) this.onChange();
   }
 
   // Who is in which group call, from what the group hears (ring, join, here, leave).
@@ -414,7 +612,7 @@ export class Calls {
     const o = this.ongoing.get(convId);
     const conv = this.client.convs.find((x) => x.id === convId);
     if (this.call || !o || !conv) return;
-    this.call = { group: true, cid: o.cid, convId, dir: "in", video: !!o.video, status: "incoming", peerName: conv.label || conv.name || "", from: "", started: Date.now(), peers: new Map() };
+    this.call = { group: true, cid: o.cid, convId, dir: "in", video: !!o.video, status: "incoming", peerName: conv.label || conv.name || "", from: "", started: Date.now(), peers: new Map(), ...relayState() };
     await this.joinGroup(this.call);
   }
   // Every 3 s, for each connection: down a level at once when the network is bad, back up one level
@@ -444,7 +642,7 @@ export class Calls {
       trace("level", p.name, p.tier, "->", next);
       p.tier = next;
       p.goodSince = 0;
-      await limitSenders(p.pc, next);
+      await limitSenders(p.pc, next, p.wanted);
       this.onChange();
     }
   }
@@ -452,7 +650,9 @@ export class Calls {
   heartbeat(c) {
     clearInterval(c.here);
     clearInterval(c.adapting);
+    clearInterval(c.watching);
     c.adapting = setInterval(() => this.adapt(c).catch(() => {}), 3000);
+    c.watching = setInterval(() => { try { this.watch(c); } catch (e) { console.warn("call: watch", e); } }, 1000);
     c.here = setInterval(() => {
       if (this.call !== c) { clearInterval(c.here); return; }
       this.client.sendCall(c.convId, { k: "here", cid: c.cid, video: c.video }).catch(() => {});
@@ -467,7 +667,7 @@ export class Calls {
     if (m.k === "ring") {
       if (mine || c) return; // our own other device calling, or already in a call
       if (Date.now() - m.ts > OFFER_FRESH_MS || this.client.tor) return;
-      this.call = { group: true, cid: m.cid, convId: conv.id, dir: "in", video: m.video, status: "incoming", peerName: conv.label || conv.name || "", from: sender.name || "", started: Date.now(), peers: new Map() };
+      this.call = { group: true, cid: m.cid, convId: conv.id, dir: "in", video: m.video, status: "incoming", peerName: conv.label || conv.name || "", from: sender.name || "", started: Date.now(), peers: new Map(), ...relayState() };
       this.ring();
       this.onChange();
       const cid = m.cid;
@@ -481,22 +681,29 @@ export class Calls {
       // A join older than our connection to them (the relays keep joins a minute): nothing new.
       const known = c.peers.get(sender.key);
       if (known && m.ts <= known.created) return;
-      const p = this.groupPeer(c, sender);
+      const p = this.groupPeer(c, sender, { offerer: true });
       await p.pc.setLocalDescription(await p.pc.createOffer());
-      await limitSenders(p.pc, p.tier);
+      await limitSenders(p.pc, p.tier, p.wanted);
       const sdp = await this.described(p.pc);
       if (this.call !== c || c.peers.get(p.key) !== p) return;
       p.v6us = hasV6(sdp);
       await this.client.sendCall(c.convId, { k: "offer", cid: c.cid, to: p.key, sdp, video: c.video });
+      if (this.blocked?.has(p.name)) setTimeout(() => this.peerFailed(c, p), 300); // tests: as if no path between us
       return;
     }
     if (m.k === "offer") {
       if (m.to !== me || !this.inCall(c) || !c.local) return;
+      // Offers crossed (two people picked up at once, each heard the other's join): the one with the smaller
+      // key keeps its own offer, the other answers it. Otherwise both connections were lost.
+      const ours = c.peers.get(sender.key);
+      if (ours?.offerer && !ours.answered && !ours.connected && me < sender.key) { trace("offers crossed: keeping ours", sender.name); return; }
       const p = this.groupPeer(c, sender);
+      if (this.blocked?.has(p.name)) { this.peerFailed(c, p); return; } // tests: as if no path between us
       p.v6them = hasV6(m.sdp);
       await p.pc.setRemoteDescription({ type: "offer", sdp: m.sdp });
+      this.openSlots(p);
       await p.pc.setLocalDescription(await p.pc.createAnswer());
-      await limitSenders(p.pc, p.tier);
+      await limitSenders(p.pc, p.tier, p.wanted);
       const sdp = await this.described(p.pc);
       if (this.call !== c || c.peers.get(p.key) !== p) return;
       p.v6us = hasV6(sdp);
@@ -514,6 +721,9 @@ export class Calls {
       return;
     }
     if (m.k === "leave") {
+      c.unreachable.delete(sender.key);
+      const r = c.relayed.get(sender.key);
+      if (r) { c.relayed.delete(sender.key); this.sendDc(c.peers.get(r.via), { t: "drop", k: sender.key }); this.onChange(); } // their tile goes (dropPeer below knows no connection to them)
       this.dropPeer(c, sender.key);
       // Joining, and the last one known in the call has left (the caller gave up): nobody to connect to.
       const o = this.ongoing.get(conv.id);

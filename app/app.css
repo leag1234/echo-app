@@ -450,6 +450,24 @@ video.att-img { width: min(100%, 18rem); }
 .sheet > button:not(.react-btn):not(.primary):not(.link):not(.muted) { justify-content: flex-start; background: none; color: var(--text); border-radius: var(--radius-m); font-weight: 500; }
 .sheet > button.muted { margin-top: var(--space-1); }
 .sheet.panel { gap: var(--space-3); max-height: 88dvh; overflow-y: auto; }
+/* A message's menu: a small card next to the message (placed by placeMsgMenu), the message itself raised
+   above the dimmed screen. */
+.msg-menu-backdrop { background: none; display: block; }
+.msg-menu-spot { position: fixed; pointer-events: auto; box-shadow: 0 0 0 200vmax rgb(0 0 0 / 0.22); }
+.msg-menu-spot:not(.placed) { top: 0; left: 0; width: 0; height: 0; }
+.sheet.msg-menu {
+  position: fixed; width: min(15.5rem, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow-y: auto;
+  border-radius: var(--radius-l); padding: var(--space-2); gap: 0; box-shadow: var(--shadow-2);
+  animation: menu-in var(--dur-2) var(--ease-decelerate); transform-origin: top center;
+}
+.sheet.msg-menu:not(.placed) { visibility: hidden; }
+@keyframes menu-in { from { opacity: 0; transform: scale(0.94); } }
+.msg-menu .sheet-reactions { justify-content: space-between; gap: 2px; padding: 0 0 var(--space-2); margin-bottom: var(--space-1); border-bottom: 1px solid var(--line); }
+.msg-menu .react-btn { font-size: 1.3rem; width: 2.25rem; height: 2.25rem; }
+.sheet.msg-menu > button:not(.react-btn):not(.primary):not(.link) { min-height: 2.5rem; padding: var(--space-2) var(--space-3); gap: var(--space-3); font-size: var(--fs-body); }
+.sheet.msg-menu > button.muted { margin-top: 0; }
+.msg-menu .sheet-note { text-align: start; padding: var(--space-2) var(--space-3); font-size: var(--fs-body-s); }
+.msg.menu-on .bubble { box-shadow: var(--shadow-2); }
 .panel-title { margin-bottom: var(--space-1); }
 .panel-item { justify-content: flex-start; gap: var(--space-3); background: var(--surface-2); color: var(--text); border-radius: var(--radius-m); font-weight: 500; }
 .sheet.panel > .link { align-self: flex-start; }
@@ -626,6 +644,8 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 .call-tile.self .call-tile-video { transform: scaleX(-1); }
 .call-tile.no-video .call-tile-video { opacity: 0; }
 .call-tile.waiting { opacity: 0.55; }
+.call-tile-via { position: absolute; left: var(--space-2); top: var(--space-2); max-width: calc(100% - var(--space-4)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-label); background: rgb(0 0 0 / 0.55); padding: 0 var(--space-2); border-radius: var(--radius-m); }
+.call-tile-via:empty { display: none; }
 .call-tile-name { position: absolute; left: var(--space-2); bottom: var(--space-2); max-width: calc(100% - var(--space-4)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-label); background: rgb(0 0 0 / 0.55); padding: 0 var(--space-2); border-radius: var(--radius-m); }
 .ringtones { display: flex; flex-direction: column; gap: var(--space-1); }
 .ringtone { justify-content: flex-start; background: var(--surface-2); color: var(--text); font-weight: 500; }
@@ -722,6 +742,7 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 /* "To whom?": New contact / New group / Scan, as rows above the contacts */
 .tool-icon { display: grid; place-items: center; background: var(--primary-soft); color: var(--on-primary-soft); }
 .list.tools { padding-bottom: var(--space-2); } /* the room kept for the "Write" button is for the last list only */
+#contacts-results > .list:not(:last-child) { padding-bottom: var(--space-2); } /* same in Contacts: On Echo, Invitations sent, Not yet on Echo */
 /* Group members: a tap on someone opens their page */
 button.member-btn, span.member-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-3); background: none; color: inherit; padding: var(--space-1); margin: calc(-1 * var(--space-1)); min-height: 0; border-radius: var(--radius-m); justify-content: flex-start; text-align: start; font-size: inherit; font-weight: inherit; }
 .member-actions { flex: none; }

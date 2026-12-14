@@ -761,6 +761,7 @@ export default {
   "call.groupNote": "Groepsgesprekken gaan rechtstreeks tussen de apparaten, zonder server: iedere deelnemer ziet de IP-adressen van de anderen. Het beeld is bewust klein, zodat het over een mobiel netwerk past.",
   "call.groupPeople": "{n} personen",
   "call.groupLine": "Groepsgesprek · {dur}",
+  "call.relayedBy": "via {name}",
   "call.groupMissed": "Gemist groepsgesprek ({name})",
   "call.groupNoAnswer": "Groepsgesprek: niemand deed mee",
   "call.groupIncomingNotif": "{name} belt in {group}",

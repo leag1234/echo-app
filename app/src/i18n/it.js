@@ -761,6 +761,7 @@ export default {
   "call.groupNote": "Le chiamate di gruppo passano direttamente tra i dispositivi, senza server: ogni partecipante vede l'indirizzo IP degli altri. L'immagine è piccola apposta, per stare in una rete mobile.",
   "call.groupPeople": "{n} persone",
   "call.groupLine": "Chiamata di gruppo · {dur}",
+  "call.relayedBy": "tramite {name}",
   "call.groupMissed": "Chiamata di gruppo persa ({name})",
   "call.groupNoAnswer": "Chiamata di gruppo: nessuno si è unito",
   "call.groupIncomingNotif": "{name} chiama in {group}",

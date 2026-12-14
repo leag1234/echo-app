@@ -760,6 +760,7 @@ export default {
   "call.groupNote": "群组通话在设备之间直接进行，不经过服务器：每位参与者都能看到其他人的 IP 地址。画面刻意很小，以便在移动网络上流畅运行。",
   "call.groupPeople": "{n} 人",
   "call.groupLine": "群组通话 · {dur}",
+  "call.relayedBy": "经 {name} 转接",
   "call.groupMissed": "未接群组通话（{name}）",
   "call.groupNoAnswer": "群组通话：无人加入",
   "call.groupIncomingNotif": "{name} 在 {group} 中发起通话",

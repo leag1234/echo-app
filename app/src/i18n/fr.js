@@ -760,6 +760,7 @@ export default {
   "call.groupNote": "Les appels de groupe passent directement entre les appareils, sans serveur : chaque participant voit l'adresse IP des autres. Image volontairement petite, pour tenir sur un réseau mobile.",
   "call.groupPeople": "{n} personnes",
   "call.groupLine": "Appel de groupe · {dur}",
+  "call.relayedBy": "relayé par {name}",
   "call.groupMissed": "Appel de groupe manqué ({name})",
   "call.groupNoAnswer": "Appel de groupe : personne n'a rejoint",
   "call.groupIncomingNotif": "{name} lance un appel dans {group}",

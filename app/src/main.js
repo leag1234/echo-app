@@ -21,6 +21,7 @@ let client;
 let view = { name: "home" };
 let social = null; // the Publications preview (web/app/social/), if that folder is there
 let relayStatus = [];
+let lastSig = ""; // what the screen showed last (render: nothing rebuilt when it is the same)
 let notices = [];
 const peeks = new Map(); // invite secret -> { entry, started } while an invitation is being looked at
 
@@ -626,7 +627,7 @@ function bubble(m, o = {}) {
   const hover = actionable ? h("span", { class: "msg-hover" },
     reactable ? h("button", { type: "button", class: "icon-btn", "aria-label": t("chat.reply"), title: t("chat.reply"), onclick: () => replyTo(conv, m) }, icon("reply")) : null,
     h("button", { type: "button", class: "icon-btn", "aria-label": t("chat.more"), title: t("chat.more"), onclick: () => openSheet(conv, m) }, icon("ellipsis"))) : null;
-  const li = h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}${actionable ? " side-tap" : ""}`, "data-id": m.id },
+  const li = h("li", { class: `msg ${m.from}${o.first ? " first" : ""}${o.last ? " last" : ""}${animate ? " appear" : ""}${actionable ? " side-tap" : ""}${ui.sheet?.msgId === m.id ? " menu-on" : ""}`, "data-id": m.id },
     reactable ? h("span", { class: "swipe-hint", "aria-hidden": "true" }, icon("reply")) : null, box, reactions, failed, hover);
   // On a touch screen, a tap in the empty space beside a message opens its actions at once
   // (the row's ::before covers that space; see .side-tap in app.css).
@@ -1170,9 +1171,10 @@ function renderPanel() {
       h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel"))));
 }
 
-// Long press, right click: react, reply, copy.
-// Lifting the finger after a long press "taps" what is now under it, the sheet's backdrop: that tap must
-// not close the sheet it just opened.
+// Long press, right click: react, reply, copy… in a small menu next to the message itself (above it
+// when there is no room below), the message raised above the dimmed screen. A tap beside closes it.
+// Lifting the finger after a long press "taps" what is now under it, the menu's backdrop: that tap must
+// not close the menu it just opened.
 const justOpened = () => Date.now() - (ui.sheetAt || 0) < 700;
 function openSheet(conv, m) {
   ui.sheet = { convId: conv.id, msgId: m.id };
@@ -1192,8 +1194,9 @@ function renderSheet() {
   // Our own messages, once sent: text, a caption, a message with buttons (not polls, not locations).
   const editable = live && sent && !m.poll && !m.loc && (m.text || m.file);
   const deletable = m.status !== "uploading";
-  const backdrop = (...items) => h("div", { class: "sheet-backdrop", "data-hue": hueOf(conv), onclick: (e) => { if (e.target === e.currentTarget && !justOpened()) close(); } },
-    h("div", { class: "sheet", role: "dialog", "aria-label": t("chat.messageActions") }, h("p", { class: "sheet-preview" }, snippet(m) || t("chat.placeholder")), ...items));
+  const backdrop = (...items) => h("div", { class: "sheet-backdrop msg-menu-backdrop", "data-hue": hueOf(conv), onclick: (e) => { if ((e.target === e.currentTarget || e.target.classList.contains("msg-menu-spot")) && !justOpened()) close(); } },
+    h("div", { class: "msg-menu-spot", "aria-hidden": "true" }), // the screen dimmed around the message, not over it
+    h("div", { class: "sheet msg-menu", role: "dialog", "aria-label": `${t("chat.messageActions")}: ${snippet(m) || t("chat.placeholder")}` }, ...items));
   if (ui.sheet.del) return backdrop(
     h("p", { class: "sheet-note" }, sent && !m.deleted ? t("chat.deleteAsk") : t("chat.deleteAskMe")),
     sent && !m.deleted ? h("button", { type: "button", class: "danger", onclick: () => { if (ui.editing?.msgId === m.id) stopEditing(); client.deleteMessage(conv.id, m.id, { everyone: true }); close(); } }, icon("trash-2"), t("chat.deleteEveryone")) : null,
@@ -1210,8 +1213,30 @@ function renderSheet() {
     writer && !writer.bot && writer.person !== conv.myPerson && !conv.removed && !conv.left
       ? h("button", { type: "button", onclick: () => { ui.sheet = null; privateChat(conv, writer.person); } }, icon("lock"), t("dm.writeTo", { name: writer.name })) : null,
     editable ? h("button", { type: "button", onclick: () => { ui.sheet = null; startEditing(conv, m); } }, icon("pencil"), t("chat.edit")) : null,
-    deletable ? h("button", { type: "button", class: "danger", onclick: () => { ui.sheet.del = true; ui.sheetAt = Date.now(); render(); } }, icon("trash-2"), t("chat.delete")) : null,
-    h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")));
+    deletable ? h("button", { type: "button", class: "danger", onclick: () => { ui.sheet.del = true; ui.sheetAt = Date.now(); render(); } }, icon("trash-2"), t("chat.delete")) : null);
+}
+// The menu next to its message: below it, else above it, else at the bottom of the screen; on the
+// message's side (ours on the right), kept inside the screen.
+function placeMsgMenu() {
+  const menu = document.querySelector(".msg-menu");
+  if (!menu || !ui.sheet) return;
+  const pad = 8, gap = 6, vw = document.documentElement.clientWidth, vh = window.visualViewport?.height || window.innerHeight;
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  const li = [...document.querySelectorAll(".msg[data-id]")].find((x) => x.dataset.id === ui.sheet.msgId);
+  const b = li?.querySelector(".bubble");
+  const r = b?.getBoundingClientRect();
+  const spot = document.querySelector(".msg-menu-spot");
+  if (spot && r) Object.assign(spot.style, { top: `${r.top}px`, left: `${r.left}px`, width: `${r.width}px`, height: `${r.height}px`, borderRadius: getComputedStyle(b).borderRadius });
+  spot?.classList.toggle("placed", !!r);
+  let top, left;
+  if (!r || r.bottom < 0 || r.top > vh) { top = vh - mh - pad; left = (vw - mw) / 2; }
+  else {
+    top = r.bottom + gap + mh <= vh - pad ? r.bottom + gap : r.top - gap - mh >= pad ? r.top - gap - mh : vh - mh - pad;
+    left = li.classList.contains("me") ? r.right - mw : r.left;
+  }
+  menu.style.top = `${Math.max(pad, top)}px`;
+  menu.style.left = `${Math.min(Math.max(pad, left), vw - mw - pad)}px`;
+  menu.classList.add("placed");
 }
 // Editing one of our messages: its text goes back in the field (what was being typed is kept aside,
 // and comes back afterwards); sending saves the change.
@@ -2407,7 +2432,8 @@ function renderCall() {
 
 // A group call: one tile per participant (their video, or their avatar), ours last. The tiles' video
 // elements are kept from one render to the next and only added or removed, never moved (a media element
-// taken out of the page stops playing).
+// taken out of the page stops playing). Video is shown for the last people who spoke (calls.chooseShown),
+// the others' picture otherwise; someone relayed by another participant has audio only, and says by whom.
 function renderGroupCall(c) {
   const conv = client.convs.find((x) => x.id === c.convId);
   const avatarOf = (key) => Object.values(conv?.memberByIndex || {}).find((m) => m.key === key)?.avatar;
@@ -2430,18 +2456,23 @@ function renderGroupCall(c) {
     }, 1000);
   }
   if (c.local && callLayer.local.srcObject !== c.local) callLayer.local.srcObject = c.local;
-  for (const [key, tile] of callLayer.tiles) if (!c.peers.has(key)) { tile.root.remove(); callLayer.tiles.delete(key); }
-  for (const p of c.peers.values()) {
+  const relayed = c.relayed || new Map();
+  for (const [key, tile] of callLayer.tiles) if (!c.peers.has(key) && !relayed.has(key)) { tile.root.remove(); callLayer.tiles.delete(key); }
+  for (const p of [...c.peers.values(), ...relayed.values()]) {
+    const direct = c.peers.has(p.key);
     let tile = callLayer.tiles.get(p.key);
     if (!tile) {
       const video = h("video", { class: "call-tile-video", autoplay: true, playsinline: true });
-      tile = { video, root: h("div", { class: "call-tile", "data-key": p.key }, avatar(p.name, avatarOf(p.key)), video, h("span", { class: "call-tile-name" }, p.name)) };
+      const via = h("span", { class: "call-tile-via" });
+      tile = { video, via, root: h("div", { class: "call-tile", "data-key": p.key }, avatar(p.name, avatarOf(p.key)), video, via, h("span", { class: "call-tile-name" }, p.name)) };
       callLayer.tiles.set(p.key, tile);
       callLayer.grid.insertBefore(tile.root, callLayer.self.isConnected ? callLayer.self : null);
     }
     if (tile.video.srcObject !== p.remote) tile.video.srcObject = p.remote;
-    tile.root.classList.toggle("waiting", !p.connected);
-    tile.root.classList.toggle("no-video", !c.video || !p.remote.getVideoTracks().length);
+    tile.via.textContent = direct ? "" : t("call.relayedBy", { name: p.viaName });
+    tile.root.classList.toggle("waiting", direct && !p.connected);
+    tile.root.classList.toggle("relayed", !direct);
+    tile.root.classList.toggle("no-video", !direct || !c.video || p.show === false || !p.remote.getVideoTracks().length);
     tile.video.play?.().catch(() => {});
   }
   if (c.status !== "incoming" && !callLayer.self.isConnected) callLayer.grid.append(callLayer.self);
@@ -2471,7 +2502,7 @@ function renderGroupCall(c) {
   }
 }
 function groupStatus(c) {
-  const n = [...c.peers.values()].filter((p) => p.connected).length + 1;
+  const n = [...c.peers.values()].filter((p) => p.connected).length + (c.relayed?.size || 0) + 1;
   return `${fmtDur((Date.now() - (c.connected || Date.now())) / 1000)} · ${t("call.groupPeople", { n })}`;
 }
 
@@ -3249,8 +3280,18 @@ function render() {
   if (content === undefined) return; // the view redirected and rendered already
   const noticeEls = notices.map((n, i) => h("div", { class: "notice", role: "alert" }, n,
     h("button", { class: "link", onclick: () => { notices.splice(i, 1); render(); } }, t("common.ok"))));
-  root.replaceChildren(...[topBar(), h("main", { class: mainClass, "data-hue": mainClass === "view-split" ? null : viewHue() }, ...noticeEls, ...[content].flat()), renderFooter(), renderSheet(), renderConvSheet(), renderPanel(), renderLinkAsk(), renderAsk()].filter(Boolean));
-  if (ui.sheet) queueMicrotask(() => document.querySelector(".sheet .react-btn")?.focus()); // keyboard users land in the menu
+  const kids = [topBar(), h("main", { class: mainClass, "data-hue": mainClass === "view-split" ? null : viewHue() }, ...noticeEls, ...[content].flat()), renderFooter(), renderSheet(), renderConvSheet(), renderPanel(), renderLinkAsk(), renderAsk()].filter(Boolean);
+  // Most data changes (receipts, keys, profiles, a save) change nothing on screen: then the screen is left
+  // as it is. Rebuilding it anyway reset what the browser holds there (the mouse's hover, which shows a
+  // message's buttons on a computer; scrolling; a selection), and made the page flicker every few seconds.
+  const sig = kids.map((k) => k.outerHTML).join("");
+  if (sig === lastSig && root.childElementCount === kids.length) {
+    lastViewKey = viewKey();
+    return;
+  }
+  lastSig = sig;
+  root.replaceChildren(...kids);
+  if (ui.sheet) queueMicrotask(() => { placeMsgMenu(); document.querySelector(".msg-menu .react-btn, .msg-menu button")?.focus({ preventScroll: true }); }); // keyboard users land in the menu
   const unread = client.convs.reduce((a, c) => a + (c.unread || 0), 0);
   document.title = unread ? `(${unread}) Echo` : "Echo";
   if (unread > ui.unread) buzz(15); // a new message elsewhere
@@ -3984,6 +4025,7 @@ async function start() {
   }
   window.addEventListener("hashchange", () => { if (reinstallAsked() || answerHash() || transferAsked()) return; const tm = fromHash(); if (tm) { if (!client.me) takeIn(tm); return; } if (handoffAsked()) return; if (/[#&][il]=/.test(location.hash)) render(); else takeShared(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && view.name === "chat") render(); });
+  window.addEventListener("resize", () => { if (ui.sheet) placeMsgMenu(); }); // the keyboard closing, the phone turned
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (ui.sheet || ui.emoji || ui.panel)) { ui.sheet = null; ui.emoji = false; ui.panel = null; render(); } });
   render();
   takeShared();
