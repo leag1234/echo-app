@@ -614,6 +614,17 @@ function leafIndexOfKey(state, keyHex) {
   state.ratchetTree.forEach((node, i) => { if (i % 2 === 0 && node?.nodeType === 1 && hex(node.leaf.signaturePublicKey) === keyHex) found = i / 2; });
   return found;
 }
+// A leaf node, or null for an empty or missing seat (ts-mls throws).
+function leafAt(state, i) { try { return getLeafNodeAt(state, i) || null; } catch { return null; } }
+// The group's admin (the one device that commits) after a Welcome: its leaf, said by the Welcome (else 0),
+// must hold the key that signed it.
+function adminLeafIn(state, body, keyHex) {
+  const a = Number.isInteger(body?.a) && body.a >= 0 ? body.a : 0;
+  const leaf = leafAt(state, a);
+  return leaf && hex(leaf.signaturePublicKey) === keyHex ? a : null;
+}
+// Hand-over certificates: { k: the new admin's key (hex), s: signed by the previous admin }.
+const cleanCerts = (v) => (Array.isArray(v) ? v.filter((x) => typeof x?.k === "string" && /^([0-9a-f]{64}|[0-9a-f]{3904})$/.test(x.k) && typeof x.s === "string" && x.s.length < 8000).slice(-20).map((x) => ({ k: x.k, s: x.s })) : []);
 function setReaction(msg, who, e) {
   const r = { ...(msg.reactions || {}) };
   for (const k of Object.keys(r)) { r[k] = r[k].filter((p) => p !== who); if (!r[k].length) delete r[k]; }
@@ -727,7 +738,7 @@ export class Client {
         await this.save();
       }));
     }
-    for (const c of this.convs) if (c.myIndex === 0 && c.requests?.length && this.onNet(c)) this.scheduleFlush(c);
+    for (const c of this.convs) if (this.isAdmin(c) && c.requests?.length && this.onNet(c)) this.scheduleFlush(c);
     // Key refresh once the backlog from the relays has been processed.
     this.maintenanceTimer = setTimeout(() => this.convs.forEach((c) => this.enqueue(() => this.maintainKeys(c))), 15000);
     // Messages written to be sent later: checked every 15 s (and right after the backlog).
@@ -770,7 +781,7 @@ export class Client {
     if (!conv || conv.removed || !this.onNet(conv)) return; // the other network's: waits
     if (conv.buffer?.length) this.checkBehind(conv);
     if (Date.now() - (conv.keysRefreshed || conv.created) < this.updateIntervalMs) return;
-    if (conv.myIndex === 0) {
+    if (this.isAdmin(conv)) {
       await this._commit(conv); // also answers the requests waiting for the next batch
       return this.save();
     }
@@ -791,33 +802,36 @@ export class Client {
     if (this.flushTimers[conv.id]) return;
     this.flushTimers[conv.id] = setTimeout(() => {
       delete this.flushTimers[conv.id];
-      this.enqueue(async () => { if (conv.requests?.length && !conv.removed) { await this._commit(conv); await this.save(); } });
+      this.enqueue(async () => { if (conv.requests?.length && !conv.removed && this.isAdmin(conv)) { await this._commit(conv); await this.save(); } });
     }, this.batchDelay(conv));
   }
 
-  // Creator only: commits extraProposals plus every valid request waiting for this epoch.
-  async _commit(conv, extraProposals = []) {
+  // The group's admin only: commits extraProposals plus every valid request waiting for this epoch.
+  // handOver: { aad, admin, cert } for the commit that hands the admin role to another leaf (see handOver).
+  async _commit(conv, extraProposals = [], handOver = null) {
+    if (!this.isAdmin(conv)) throw new Error("only the group's admin changes the group");
     // Never commit proposals someone slipped in: only the ones we build here.
     const before = { ...this.loadState(conv), unappliedProposals: {} };
     const epoch = String(before.groupContext.epoch);
-    const reqs = conv.myIndex === 0 ? (conv.requests || []).filter((r) => r.epoch === epoch) : [];
+    // A hand-over commit carries nothing else: the requests are asked again of the new admin.
+    const reqs = handOver ? [] : (conv.requests || []).filter((r) => r.epoch === epoch);
     conv.requests = []; // requests from older epochs are stale: their senders ask again
     const { ctx } = this.csOf(before);
     const pq = isPqState(before);
-    const { proposals, used } = await this.requestProposals(before, reqs);
+    const { proposals, used } = await this.requestProposals(before, reqs, this.adminLeaf(conv));
     const ctl = used.length ? await this.ctlSecret(before) : null; // the requesters still read the old epoch
     // Post-quantum conversations: never publish a commit or Welcome bigger than the relays accept.
     const tooBig = (r) => pq && !this.canBlob() && (b64Len(encode(mlsMessageEncoder, r.commit).length) > PQ_MAX_CONTENT
       || (r.welcome && welcomeContentLen(encode(mlsMessageEncoder, r.welcome).length) > PQ_MAX_CONTENT));
     let res;
     try {
-      res = await createCommit({ context: ctx, state: before, extraProposals: [...extraProposals, ...proposals], ratchetTreeExtension: extraProposals.length + proposals.length > 0 });
+      res = await createCommit({ context: ctx, state: before, extraProposals: [...extraProposals, ...proposals], ratchetTreeExtension: extraProposals.length + proposals.length > 0, ...(handOver ? { authenticatedData: handOver.aad } : {}) });
       if (used.length && tooBig(res)) throw new Error("commit too large for the relays");
     } catch (e) {
       if (!used.length) throw e;
       console.warn("batched requests dropped", e); // one bad request must never block the group
       used.length = 0;
-      res = await createCommit({ context: ctx, state: before, extraProposals, ratchetTreeExtension: extraProposals.length > 0 });
+      res = await createCommit({ context: ctx, state: before, extraProposals, ratchetTreeExtension: extraProposals.length > 0, ...(handOver ? { authenticatedData: handOver.aad } : {}) });
     }
     if (tooBig(res)) {
       conv.requests = reqs; // nothing was committed: the requests wait for the next commit
@@ -826,6 +840,7 @@ export class Client {
     res.consumed.forEach(zeroOutUint8Array);
     const evt = await this.bigEvent({ tags: [["h", conv.tag]], content: b64(encode(mlsMessageEncoder, res.commit)) });
     this.seen.add(evt.id);
+    if (handOver) this.setAdmin(conv, handOver.admin, handOver.cert);
     await this.applyState(conv, res.newState, before);
     conv.keysRefreshed = Date.now();
     // Kept until a relay has taken it: a commit lost on the way (published while the relays were still
@@ -838,7 +853,7 @@ export class Client {
   }
 
   // Removals first, so that a device removed in the same batch as its key renewal stays removed.
-  async requestProposals(state, reqs) {
+  async requestProposals(state, reqs, admin = 0) {
     const proposals = [], used = [], removed = new Set(), added = new Set();
     const order = { leave: 0, "device-remove": 0, rekey: 1, "device-add": 2 };
     const list = memberList(state);
@@ -853,7 +868,7 @@ export class Client {
         const newLeaf = pq && r.type === "device-add" ? leafBytes(decode(mlsMessageDecoder, unb64(r.kp)).keyPackage.leafNode) : 0;
         if (newLeaf && !this.canBlob() && !pqTreeFits(tree + newLeaf)) { console.warn("device not added: conversation too large"); continue; }
         if (r.type === "leave") {
-          const idxs = list.filter((m) => m.person === r.person && m.index !== 0 && !removed.has(m.index)).map((m) => m.index);
+          const idxs = list.filter((m) => m.person === r.person && m.index !== admin && !removed.has(m.index)).map((m) => m.index);
           if (!idxs.length) continue;
           for (const i of idxs) { proposals.push({ proposalType: defaultProposalTypes.remove, remove: { removed: i } }); removed.add(i); }
           used.push(r);
@@ -885,10 +900,13 @@ export class Client {
     const w = b64(encode(mlsMessageEncoder, welcome));
     const sig = await this.signLabeled(this.csOf(state).impl, state.signaturePrivateKey, "request-welcome", `${hex(state.groupContext.groupId)}|${hex(await sha256(unb64(w)))}`);
     const outs = [];
-    if (used.some((r) => r.type === "rekey" && !r.wt)) outs.push(await this.bigEvent({ tags: [["h", this.ctlTag(conv)]], content: await seal(ctl, "rekey-welcome", { w, sig }) }));
-    for (const r of used.filter((r) => r.type === "device-add")) outs.push(await this.bigEvent({ tags: [["h", r.wt]], content: await seal(unb64(r.wk), "device-welcome", { w, sig }) }));
+    // Who changes the group now (its leaf), and the hand-overs since it was created: a device that does not
+    // know the current admin yet (a new device, a member that fell behind) follows them from the one it knows.
+    const adm = { ...(this.adminLeaf(conv) ? { a: this.adminLeaf(conv) } : {}), ...(conv.adminCerts?.length ? { c: conv.adminCerts } : {}) };
+    if (used.some((r) => r.type === "rekey" && !r.wt)) outs.push(await this.bigEvent({ tags: [["h", this.ctlTag(conv)]], content: await seal(ctl, "rekey-welcome", { w, sig, ...adm }) }));
+    for (const r of used.filter((r) => r.type === "device-add")) outs.push(await this.bigEvent({ tags: [["h", r.wt]], content: await seal(unb64(r.wk), "device-welcome", { w, sig, ...adm }) }));
     // A member that had fallen behind (rejoin): on the tag it gave, sealed with the key it gave.
-    for (const r of used.filter((r) => r.type === "rekey" && r.wt)) outs.push(await this.bigEvent({ tags: [["h", r.wt]], content: await seal(unb64(r.wk), "rejoin-welcome", { w, sig }) }));
+    for (const r of used.filter((r) => r.type === "rekey" && r.wt)) outs.push(await this.bigEvent({ tags: [["h", r.wt]], content: await seal(unb64(r.wk), "rejoin-welcome", { w, sig, ...adm }) }));
     for (const out of outs) { this.seen.add(out.id); this.keep(conv, out); }
     if (outs.length) await this.save();
     for (const out of outs) await this.publishKept(conv, out);
@@ -922,8 +940,8 @@ export class Client {
   // r = { type: "device-add", kp, key, wt, wk } | { type: "device-remove", target }
   async request(conv, r) {
     const state = this.loadState(conv);
-    if (conv.myIndex === 0) {
-      conv.requests = [...(conv.requests || []), { ...r, leaf: 0, epoch: String(state.groupContext.epoch) }];
+    if (this.isAdmin(conv)) {
+      conv.requests = [...(conv.requests || []), { ...r, leaf: conv.myIndex, epoch: String(state.groupContext.epoch) }];
       await this._commit(conv);
       return;
     }
@@ -949,7 +967,7 @@ export class Client {
 
   // After an epoch change (member side): our requests not answered yet are sent again for the new epoch.
   async afterEpochChange(conv) {
-    if (conv.myIndex === 0 || conv.removed) return;
+    if (this.isAdmin(conv) || conv.removed) return;
     const state = this.loadState(conv);
     const keys = new Set(getGroupMembers(state).map((l) => hex(l.signaturePublicKey)));
     conv.outbound = (conv.outbound || []).filter((r) => Date.now() - r.at < 30 * 86400000 && (r.type === "device-add" ? !keys.has(r.key) : keys.has(r.target)));
@@ -1010,7 +1028,7 @@ export class Client {
   }
   // Called when messages from a later epoch wait unread: after a while (2 minutes), ask, at most every 10.
   checkBehind(conv) {
-    if (conv.myIndex === 0 || conv.removed || conv.left || !conv.buffer?.length) return;
+    if (this.isAdmin(conv) || conv.removed || conv.left || !conv.buffer?.length) return;
     conv.behindSince ||= Date.now();
     if (Date.now() - conv.behindSince < (this.behindMs ?? 120000)) return;
     if (conv.rejoin && Date.now() - conv.rejoin.requested < (this.rejoinEveryMs ?? 600000)) return;
@@ -1043,8 +1061,8 @@ export class Client {
     const key = hex(nl.signaturePublicKey);
     if (key.slice(0, 16) !== sender.key) return; // its own key only
     const idx = leafIndexOfKey(state, key);
-    if (idx == null || idx === 0) return;
-    const leaf = getLeafNodeAt(state, idx);
+    if (idx == null || idx === this.adminLeaf(conv)) return;
+    const leaf = leafAt(state, idx);
     if (hex(leaf.credential.identity) !== hex(nl.credential.identity)) return; // same identity
     const { impl } = this.csOf(state);
     if (!(await impl.signature.verify(leaf.signaturePublicKey, this.rejoinSigned(state, kpBytes, m.wt, m.wk), unb64(m.sig)).catch(() => false))) return;
@@ -1062,13 +1080,17 @@ export class Client {
     try { body = await unseal(unb64(r.wk), "rejoin-welcome", evt.content); } catch { return; }
     if (typeof body?.w !== "string" || typeof body.sig !== "string") return;
     const state = this.loadState(conv);
-    const creatorKey = getGroupMembers(state)[0].signaturePublicKey;
-    if (!(await this.verifyLabeled(this.csOf(state).impl, creatorKey, "request-welcome", `${hex(state.groupContext.groupId)}|${hex(await sha256(unb64(body.w)))}`, body.sig))) return;
+    const gid = hex(state.groupContext.groupId);
+    // From the admin we knew, or from whom the role went to since (we may have missed the hand-over).
+    const signer = await this.adminSigner(this.csOf(state).impl, gid, this.adminKeyHex(conv, state), body, hex(await sha256(unb64(body.w))));
+    if (!signer) return;
     const msg = decode(mlsMessageDecoder, unb64(body.w));
     if (msg?.wireformat !== wireformats.mls_welcome) return;
     let next;
     try { next = await joinGroup({ context: this.csOf(state).ctx, welcome: msg.welcome, keyPackage: decode(keyPackageDecoder, r.kp), privateKeys: decode(privateKeyPackageDecoder, r.priv) }); } catch { return; }
-    if (hex(next.groupContext.groupId) !== hex(state.groupContext.groupId) || hex(getGroupMembers(next)[0].signaturePublicKey) !== hex(creatorKey)) return;
+    const a = adminLeafIn(next, body, signer.key);
+    if (hex(next.groupContext.groupId) !== gid || a == null) return;
+    this.followAdmin(conv, a, signer.certs);
     conv.rejoin = null;
     conv.rekeys = [];
     conv.keysRefreshed = Date.now();
@@ -1084,12 +1106,13 @@ export class Client {
   async onControl(conv, evt) {
     const state = this.loadState(conv);
     let body;
-    try { body = await unseal(await this.ctlSecret(state), conv.myIndex === 0 ? "rekey" : "rekey-welcome", evt.content); } catch { return; }
-    if (conv.myIndex === 0) return this.onRequest(conv, state, body);
+    try { body = await unseal(await this.ctlSecret(state), this.isAdmin(conv) ? "rekey" : "rekey-welcome", evt.content); } catch { return; }
+    if (this.isAdmin(conv)) return this.onRequest(conv, state, body);
     if (!conv.rekeys?.length || typeof body.w !== "string" || typeof body.sig !== "string") return;
-    // From the creator only (see publishRequestWelcomes).
-    const creatorKey = getGroupMembers(state)[0].signaturePublicKey;
-    if (!(await this.verifyLabeled(this.csOf(state).impl, creatorKey, "request-welcome", `${hex(state.groupContext.groupId)}|${hex(await sha256(unb64(body.w)))}`, body.sig))) return;
+    // From the group's admin only (see publishRequestWelcomes).
+    const gid = hex(state.groupContext.groupId);
+    const signer = await this.adminSigner(this.csOf(state).impl, gid, this.adminKeyHex(conv, state), body, hex(await sha256(unb64(body.w))));
+    if (!signer) return;
     const msg = decode(mlsMessageDecoder, unb64(body.w));
     if (msg?.wireformat !== wireformats.mls_welcome) return;
     let next;
@@ -1100,10 +1123,10 @@ export class Client {
       } catch {} // not for this pending KeyPackage
     }
     if (!next) return;
-    // Same group, same creator: otherwise refuse.
-    const sameGroup = hex(next.groupContext.groupId) === hex(state.groupContext.groupId);
-    const sameCreator = hex(getGroupMembers(next)[0].signaturePublicKey) === hex(getGroupMembers(state)[0].signaturePublicKey);
-    if (!sameGroup || !sameCreator) return;
+    // Same group, the same admin in its seat: otherwise refuse.
+    const a = adminLeafIn(next, body, signer.key);
+    if (hex(next.groupContext.groupId) !== gid || a == null) return;
+    this.followAdmin(conv, a, signer.certs);
     conv.rekeys = [];
     conv.keysRefreshed = Date.now();
     await this.applyState(conv, next, state);
@@ -1116,8 +1139,8 @@ export class Client {
   async onRequest(conv, state, body) {
     const epoch = String(state.groupContext.epoch);
     if (!body || typeof body !== "object" || body.epoch !== epoch) return; // stale or replayed
-    if (!Number.isInteger(body.leaf) || body.leaf === 0 || typeof body.sig !== "string") return;
-    const leaf = getLeafNodeAt(state, body.leaf);
+    if (!Number.isInteger(body.leaf) || body.leaf === this.adminLeaf(conv) || typeof body.sig !== "string") return;
+    const leaf = leafAt(state, body.leaf);
     if (!leaf) return;
     const type = body.type || "rekey";
     const owner = hex(leaf.signaturePublicKey);
@@ -1326,8 +1349,9 @@ export class Client {
       const kp = await generateKeyPackageWithKey({ credential, signatureKeyPair: sig, cipherSuite: impl });
       const kpMsg = encode(mlsMessageEncoder, { keyPackage: kp.publicPackage, wireformat: wireformats.mls_key_package, version: protocolVersions.mls10 });
       entries.push({
-        groupId: gid, creator: hex(getGroupMembers(state)[0].signaturePublicKey), kind: conv.kind, name: conv.name, nameV: conv.nameV || undefined, tag: conv.tag, pic: conv.pic || undefined,
+        groupId: gid, creator: this.adminKeyHex(conv, state), kind: conv.kind, name: conv.name, nameV: conv.nameV || undefined, tag: conv.tag, pic: conv.pic || undefined,
         peerName: conv.peerName, label: conv.label, contact: conv.contact, relays: conv.relays, net: this.netOf(conv), role: conv.role, verified: conv.verified, code: conv.code,
+        certs: conv.adminCerts?.length ? conv.adminCerts : undefined,
         messages: conv.messages.map(({ evt, ...m }) => m),
         kp: b64(encode(keyPackageEncoder, kp.publicPackage)), priv: b64(encode(privateKeyPackageEncoder, kp.privatePackage)),
       });
@@ -1441,7 +1465,7 @@ export class Client {
       link.pending.push({
         groupId: e.groupId, creator: e.creator, kind: e.kind, name: nameStr(e.name, 60), nameV: Number.isFinite(e.nameV) && e.nameV > 0 ? e.nameV : undefined, tag: e.tag, pic: e.kind === "group" ? cleanGroupPic(e.pic) : null, peerName: nameStr(e.peerName, 40), label: nameStr(e.label, 60),
         contact: null, relays: hosts(e.relays).length ? hosts(e.relays) : this.relaysNow(), net: e.net === "tor" || e.net === "clear" ? e.net : undefined, role: e.role === "creator" ? "member" : str(e.role, 10),
-        verified: e.verified === true, code: str(e.code, 40), messages, kp: e.kp, priv: e.priv, at: Date.now(),
+        verified: e.verified === true, code: str(e.code, 40), messages, kp: e.kp, priv: e.priv, at: Date.now(), certs: cleanCerts(e.certs),
       });
     }
     await this.tryLinkWelcomes(link);
@@ -1463,17 +1487,19 @@ export class Client {
     if (msg?.wireformat !== wireformats.mls_welcome || typeof body.sig !== "string") return true;
     const wHash = hex(await sha256(unb64(body.w)));
     for (const p of link.pending) {
-      let state;
+      let state, signer;
       try {
         const keyPackage = decode(keyPackageDecoder, unb64(p.kp));
-        // Signed by the creator our device named (see publishRequestWelcomes).
-        if (!(await this.verifyLabeled(this.csOf(keyPackage).impl, unhexBytes(p.creator), "request-welcome", `${p.groupId}|${wHash}`, body.sig))) continue;
+        // Signed by the admin our device named (see publishRequestWelcomes), or by whom it handed the role to since.
+        signer = await this.adminSigner(this.csOf(keyPackage).impl, p.groupId, p.creator, body, wHash);
+        if (!signer) continue;
         state = await joinGroup({ context: this.csOf(keyPackage).ctx, welcome: msg.welcome, keyPackage, privateKeys: decode(privateKeyPackageDecoder, unb64(p.priv)) });
       } catch { continue; }
       link.pending = link.pending.filter((x) => x !== p);
-      // The conversation announced by our own device, created by the person it said.
-      if (hex(state.groupContext.groupId) !== p.groupId || hex(getGroupMembers(state)[0].signaturePublicKey) !== p.creator) return true;
-      const conv = await this.newConv(state, { kind: p.kind, name: p.name, tag: p.tag, peerName: p.peerName, relays: p.relays, net: this.netOf(p), role: p.role, label: p.label });
+      // The conversation announced by our own device, its admin in its seat.
+      const a = adminLeafIn(state, body, signer.key);
+      if (hex(state.groupContext.groupId) !== p.groupId || a == null) return true;
+      const conv = await this.newConv(state, { kind: p.kind, name: p.name, tag: p.tag, peerName: p.peerName, relays: p.relays, net: this.netOf(p), role: p.role, label: p.label, admin: a, adminCerts: [...(p.certs || []), ...signer.certs] });
       conv.viaLink = link.id;
       if (p.pic && !conv.pic) conv.pic = p.pic;
       if (p.nameV && !conv.nameV) conv.nameV = p.nameV;
@@ -1669,9 +1695,9 @@ export class Client {
   async removeMember(convId, person) {
     return this.enqueue(async () => {
       const conv = this.convs.find((c) => c.id === convId);
-      if (!conv || conv.myIndex !== 0 || person === conv.myPerson) return;
+      if (!conv || !this.isAdmin(conv) || person === conv.myPerson) return;
       const state = this.loadState(conv);
-      const proposals = memberList(state).filter((m) => m.index !== 0 && m.person.slice(0, 16) === person)
+      const proposals = memberList(state).filter((m) => m.index !== this.adminLeaf(conv) && m.person.slice(0, 16) === person)
         .map((m) => ({ proposalType: defaultProposalTypes.remove, remove: { removed: m.index } }));
       if (!proposals.length) return;
       await this._commit(conv, proposals);
@@ -1683,7 +1709,7 @@ export class Client {
   async leaveGroup(convId) {
     return this.enqueue(async () => {
       const conv = this.convs.find((c) => c.id === convId);
-      if (!conv || conv.kind !== "group" || conv.myIndex === 0 || conv.removed || conv.left) return;
+      if (!conv || conv.kind !== "group" || this.isAdmin(conv) || conv.removed || conv.left) return;
       conv.left = true;
       conv.messages.push({ id: newId(), kind: "system", ts: Date.now(), key: "group.youLeft" });
       await this.save();
@@ -1714,7 +1740,7 @@ export class Client {
   async deleteConv(convId) {
     const conv = this.convs.find((c) => c.id === convId);
     if (!conv) return;
-    if (conv.kind === "group" && conv.myIndex !== 0 && !conv.removed && !conv.left) await this.leaveGroup(convId);
+    if (conv.kind === "group" && !this.isAdmin(conv) && !conv.removed && !conv.left) await this.leaveGroup(convId);
     await this.enqueue(async () => {
       this.convs = this.convs.filter((c) => c.id !== convId);
       this.invites = this.invites.filter((i) => i.convId !== convId);
@@ -1957,8 +1983,9 @@ export class Client {
     const group = groupConvId ? this.convs.find((c) => c.id === groupConvId) : null;
     let kp = null, fpr, signKey, spk, suite;
     if (group) {
-      // The invitee will check that the group was created by the key in the link (leaf 0 = creator),
-      // and makes its KeyPackage in the group's suite (said by the link).
+      // The invitee will check that the group's admin has the key in the link (the welcome says which
+      // leaf), and makes its KeyPackage in the group's suite (said by the link).
+      if (!this.isAdmin(group)) throw new Error("only the group's admin invites");
       const gs = this.loadState(group);
       suite = this.csOf(gs).name;
       if (isPqState(gs) && !this.canBlob() && !pqTreeFits(treeBytes(gs) + PQ_LEAF_BYTES)) throw new Error(this.t("error.pqGroupFull"));
@@ -2374,7 +2401,7 @@ export class Client {
 
   async addToGroup(inv, body, keyPackage, kpHash) {
     const conv = this.convs.find((c) => c.id === inv.groupConvId);
-    if (!conv) return;
+    if (!conv || !this.isAdmin(conv)) return;
     const state = this.loadState(conv);
     if (keyPackage.cipherSuite !== state.groupContext.cipherSuite) return;
     if (isPqState(state) && !this.canBlob() && !pqTreeFits(treeBytes(state) + leafBytes(keyPackage.leafNode))) {
@@ -2394,7 +2421,8 @@ export class Client {
       if (e?.code === "pqGroupFull") inv.status = "full"; // the Welcome would not fit in the relays: nothing was published
       throw e;
     }
-    const out = await this.sealedWelcome(inv, res.newState, res.welcome, kpHash, { n: this.me.name, g: { name: conv.name, tag: conv.tag } });
+    const a = this.adminLeaf(conv); // our leaf: the newcomer checks the link's key sits there
+    const out = await this.sealedWelcome(inv, res.newState, res.welcome, kpHash, { n: this.me.name, g: { name: conv.name, tag: conv.tag }, ...(a ? { a } : {}) });
     await this.pool.publish(out);
     inv.outbox = [];
   }
@@ -2440,13 +2468,15 @@ export class Client {
     } catch {
       return; // signed for our KeyPackage but unusable: ignore
     }
-    // The group creator must be the person whose key fingerprint was in the link, and the Welcome
-    // must be signed by that key, for our own KeyPackage.
-    const creator = getGroupMembers(state)[0];
-    const signedOk = hex(creator.signaturePublicKey) === hex(spk);
+    // The group's admin (its creator, leaf 0, unless handed over: the signed metadata says which leaf)
+    // must be the person whose key fingerprint was in the link, and the Welcome must be signed by that
+    // key, for our own KeyPackage.
     let meta = null;
     try { meta = JSON.parse(body.m); } catch {}
     const g = meta?.g && typeof meta.g.tag === "string" && /^[0-9a-f]{32}$/.test(meta.g.tag) ? { name: str(meta.g.name, 60) || this.t("default.group"), tag: meta.g.tag } : null;
+    const adminAt = g && Number.isInteger(meta.a) && meta.a > 0 ? meta.a : 0;
+    const admin = leafAt(state, adminAt);
+    const signedOk = !!admin && hex(admin.signaturePublicKey) === hex(spk);
     const shapeOk = g ? !this.convs.some((c) => c.tag === g.tag) : getGroupMembers(state).length === 2 && state.privatePath.leafIndex === 1;
     if (!signedOk || !shapeOk) {
       join.status = "rejected";
@@ -2457,7 +2487,7 @@ export class Client {
     join.kp = join.priv = null;
     const peerName = str(meta?.n, 40) || join.inviterName;
     const conv = g
-      ? await this.newConv(state, { kind: "group", name: g.name, tag: g.tag, peerName, relays: join.relays, role: "member" })
+      ? await this.newConv(state, { kind: "group", name: g.name, tag: g.tag, peerName, relays: join.relays, role: "member", admin: adminAt })
       : await this.newConv(state, { kind: "direct", peerName, relays: join.relays, role: "invitee" });
     if (join.hello?.m) conv.messages.push({ id: join.hello.m.id, text: join.hello.m.text, ts: join.hello.m.ts, from: "peer", sender: join.hello.n, via: "link" });
     if (conv.kind === "group") conv.messages.push(this.sysMsg("system.youJoinedGroup", { names: conv.members.join(", ") }));
@@ -2483,10 +2513,11 @@ export class Client {
   }
 
   // --- conversations -------------------------------------------------------------------------
-  async newConv(state, { kind, name, tag, peerName, relays, role, label, contact, net }) {
+  async newConv(state, { kind, name, tag, peerName, relays, role, label, contact, net, admin, adminCerts }) {
     const conv = {
       id: hex(rand(6)), kind, name: name || null, created: Date.now(), peerName, label, contact: contact || null,
       role, relays, net: net || this.net, messages: [], verified: false,
+      ...(admin ? { admin } : {}), ...(adminCerts?.length ? { adminCerts: cleanCerts(adminCerts) } : {}),
       tag: tag || hex(await mlsExporter(state.keySchedule.exporterSecret, "oc/v1/nostr-tag", new Uint8Array(0), 16, this.csOf(state).impl)),
     };
     this.setState(conv, state);
@@ -2629,9 +2660,10 @@ export class Client {
       let p = people.find((x) => x.person === m.person.slice(0, 16));
       if (!p) people.push(p = { person: m.person.slice(0, 16), name: m.name, avatar: m.avatar, bot: m.bot, fpr: m.fpr, devices: [], me: m.person.slice(0, 16) === conv.myPerson, creator: false });
       if (m.dev) p.devices.push(m.dev);
-      if (m.index === 0) p.creator = true;
+      if (m.index === this.adminLeaf(conv)) p.creator = true;
     }
-    conv.people = people; // one entry per person (devices grouped), creator first
+    people.sort((x, y) => (y.creator ? 1 : 0) - (x.creator ? 1 : 0));
+    conv.people = people; // one entry per person (devices grouped), the admin first
     conv.members = people.map((p) => p.name);
     conv.memberByIndex = Object.fromEntries(list.map((m) => [m.index, { name: m.name, key: m.key.slice(0, 16), person: m.person.slice(0, 16), dev: m.dev, avatar: m.avatar, bot: !!m.bot }]));
     this.applyProfiles(conv);
@@ -2643,6 +2675,114 @@ export class Client {
   // Set by the group's creator, sent as a "gpic" message (the photo inline, like a profile photo), and
   // sent again when someone joins: newcomers do not see older messages.
   creatorPerson(conv) { return conv.people?.find((p) => p.creator)?.person || null; }
+
+  // --- the group's admin --------------------------------------------------------------------------
+  // One device changes a group (adds, removes, renews keys): its creator's at first (leaf 0), then whoever
+  // it is handed over to. "creator" in the code and the data means this admin. The hand-over is a commit
+  // by the current admin carrying, in its authenticated data (sealed with the epoch's control secret, so
+  // relays see nothing), the new admin's leaf and a certificate signed by the old admin. Every member
+  // applies it with the commit itself, so all agree on who commits from the next epoch on.
+  adminLeaf(conv) { return conv?.admin ?? 0; }
+  isAdmin(conv) { return !!conv && conv.myIndex === this.adminLeaf(conv); }
+  adminKeyHex(conv, state) {
+    const leaf = leafAt(state, this.adminLeaf(conv));
+    return leaf ? hex(leaf.signaturePublicKey) : "";
+  }
+  setAdmin(conv, leaf, cert) {
+    if (leaf) conv.admin = leaf; else delete conv.admin;
+    if (cert) conv.adminCerts = cleanCerts([...(conv.adminCerts || []), cert]);
+  }
+  // After a Welcome from an admin we did not know yet (certs: the hand-overs we followed to it).
+  followAdmin(conv, leaf, certs) {
+    const have = new Set((conv.adminCerts || []).map((x) => x.s));
+    conv.adminCerts = cleanCerts([...(conv.adminCerts || []), ...certs.filter((x) => !have.has(x.s))]);
+    if (!conv.adminCerts.length) delete conv.adminCerts;
+    const was = this.adminLeaf(conv);
+    this.setAdmin(conv, leaf);
+    if (was !== leaf) conv.role = conv.myIndex === leaf ? "creator" : conv.role === "creator" ? "member" : conv.role;
+  }
+  // A Welcome answering a request is signed by the admin: the one we know (known, hex), or one the role
+  // went to since, through the certificates c (each signed by the previous admin). Returns its key and
+  // the certificates followed, or null.
+  async adminSigner(impl, gid, known, body, wHash) {
+    if (!known || typeof body?.sig !== "string") return null;
+    let cur = known;
+    const followed = [];
+    for (const x of cleanCerts(body.c)) {
+      if (x.k !== cur && (await this.verifyLabeled(impl, unhexBytes(cur), "admin", `${gid}|${x.k}`, x.s))) { cur = x.k; followed.push(x); }
+    }
+    return (await this.verifyLabeled(impl, unhexBytes(cur), "request-welcome", `${gid}|${wHash}`, body.sig)) ? { key: cur, certs: followed } : null;
+  }
+  // The device of a person that takes the role: the one we last heard from (their first device otherwise).
+  adminDeviceOf(conv, person) {
+    const devs = Object.entries(conv.memberByIndex || {}).filter(([, m]) => m.person === person && !m.bot).map(([i, m]) => ({ i: Number(i), key: m.key }));
+    if (!devs.length) return null;
+    const heard = (d) => conv.heard?.[d.key] || 0;
+    devs.sort((x, y) => heard(y) - heard(x) || (x.key === person ? -1 : y.key === person ? 1 : x.i - y.i));
+    return devs[0].i;
+  }
+  canHandOver(conv) {
+    return !!conv && conv.kind === "group" && this.isAdmin(conv) && !conv.removed && !conv.left && this.onNet(conv);
+  }
+  // Hand the group over to someone else (a person; their device we last heard from), then optionally leave.
+  // Our invitations still waiting for this group stop working: they name our key.
+  async handOver(convId, person, { leave = false } = {}) {
+    const done = await this.enqueue(async () => {
+      const conv = this.convs.find((c) => c.id === convId);
+      if (!this.canHandOver(conv) || !person || person === conv.myPerson) return false;
+      const target = this.adminDeviceOf(conv, person);
+      if (target == null || target === conv.myIndex) return false;
+      const state = this.loadState(conv);
+      const { impl } = this.csOf(state);
+      const k = hex(leafAt(state, target).signaturePublicKey);
+      const gid = hex(state.groupContext.groupId);
+      const cert = { k, s: await this.signLabeled(impl, state.signaturePrivateKey, "admin", `${gid}|${k}`) };
+      const aad = te.encode(await seal(await this.ctlSecret(state), "admin", { l: target, ...cert }));
+      await this._commit(conv, [], { aad, admin: target, cert });
+      conv.role = "member";
+      conv.requests = [];
+      if (this.flushTimers[conv.id]) { clearTimeout(this.flushTimers[conv.id]); delete this.flushTimers[conv.id]; }
+      const name = conv.memberByIndex?.[target]?.name || "?";
+      conv.messages.push(this.sysMsg("system.youHandedOver", { name }));
+      const before = this.invites.length;
+      this.invites = this.invites.filter((i) => !(i.groupConvId === conv.id && i.status === "pending"));
+      await this.save();
+      if (this.invites.length !== before) await this.resubscribe();
+      this.onChange();
+      return true;
+    });
+    if (done && leave) await this.leaveGroup(convId);
+    return done;
+  }
+  // Member side, after a commit by the admin: a hand-over in its authenticated data?
+  async readHandOver(conv, before, after, aad) {
+    if (!aad?.length || conv.kind !== "group") return null;
+    let b;
+    try { b = await unseal(await this.ctlSecret(before), "admin", td.decode(aad)); } catch { return null; }
+    const [x] = cleanCerts([b]);
+    if (!x || !Number.isInteger(b.l) || b.l === this.adminLeaf(conv)) return null;
+    const leaf = leafAt(after, b.l);
+    if (!leaf || hex(leaf.signaturePublicKey) !== x.k) return null;
+    const gid = hex(before.groupContext.groupId);
+    if (!(await this.verifyLabeled(this.csOf(before).impl, unhexBytes(this.adminKeyHex(conv, before)), "admin", `${gid}|${x.k}`, x.s))) return null;
+    return { leaf: b.l, cert: x };
+  }
+  // We now change the group: what we had asked the old admin for, we do ourselves, and a first commit
+  // of our own renews our keys and moves everyone to an epoch where they ask us again.
+  becameAdmin(conv) {
+    conv.role = "creator";
+    const state = this.loadState(conv);
+    const epoch = String(state.groupContext.epoch);
+    conv.requests = (conv.outbound || []).map((r) => ({ ...r, leaf: conv.myIndex, epoch }));
+    conv.outbound = [];
+    conv.rekeys = [];
+    conv.rejoin = null;
+    setTimeout(() => this.enqueue(async () => {
+      if (!this.isAdmin(conv) || conv.removed || !this.convs.includes(conv) || !this.onNet(conv)) return;
+      await this._commit(conv);
+      await this.save();
+    }).catch((e) => console.warn("first commit as admin", e)), 0);
+  }
   picKey(conv) { return `${conv.pic?.v || 0}|${conv.people?.length || 0}`; }
   async sendGroupPic(conv) {
     if (!conv?.pic || conv.removed || conv.left || !this.convs.includes(conv)) return;
@@ -2751,8 +2891,10 @@ export class Client {
     }
     let res;
     try {
-      // Only the creator (leaf 0) may change the group; proposals are never used by this protocol.
-      res = await processMessage({ context: this.csOf(state).ctx, state, message: msg, callback: (a) => (a.kind === "commit" && a.senderLeafIndex === 0 ? "accept" : "reject") });
+      // Only the group's admin (leaf 0, its creator, unless handed over) may change the group; proposals
+      // are never used by this protocol.
+      const admin = this.adminLeaf(conv);
+      res = await processMessage({ context: this.csOf(state).ctx, state, message: msg, callback: (a) => (a.kind === "commit" && a.senderLeafIndex === admin ? "accept" : "reject") });
     } catch (e) {
       // A commit of the current epoch can arrive before the Update proposal it references:
       // keep it and retry after the next message of this conversation is processed.
@@ -2783,6 +2925,7 @@ export class Client {
       let raw;
       try { raw = JSON.parse(td.decode(res.message)); } catch { return; }
       const now = Date.now();
+      if (sender?.key && conv.kind === "group") conv.heard = Object.fromEntries(Object.entries({ ...(conv.heard || {}), [sender.key]: now }).sort((x, y) => y[1] - x[1]).slice(0, 300));
       const m = cleanPayload(raw, now);
       if (!m) return;
       // Strict ("online only"): the relay's timestamp is not authenticated (a relay can sign a stored event
@@ -2830,7 +2973,15 @@ export class Client {
         if (conv.rekeys?.length) return;
         conv.removed = true;
       }
+      const handed = conv.removed ? null : await this.readHandOver(conv, state, res.newState, res.aad);
+      if (handed) this.setAdmin(conv, handed.leaf, handed.cert);
       await this.applyState(conv, res.newState, state);
+      if (handed) {
+        const to = conv.memberByIndex?.[handed.leaf];
+        if (this.isAdmin(conv)) { conv.messages.push(this.sysMsg("system.youAreAdmin", {})); this.becameAdmin(conv); }
+        else conv.messages.push(this.sysMsg("system.adminChanged", { name: to?.name || "?" }));
+        if (conv.role === "creator" && !this.isAdmin(conv)) conv.role = "member";
+      }
       const buffered = conv.buffer || [];
       conv.buffer = [];
       for (const c of buffered) await this.onGroupMessage(conv, c);
@@ -2941,7 +3092,7 @@ export class Client {
       return;
     }
     if (m.t === "rejoin") {
-      if (conv.myIndex !== 0 || !sender?.key || sender.key === this.myKey(conv)) return;
+      if (!this.isAdmin(conv) || !sender?.key || sender.key === this.myKey(conv)) return;
       setTimeout(() => this.enqueue(() => this.onRejoin(conv, sender, m)).catch((e) => console.warn("rejoin", e)), 0);
       return;
     }

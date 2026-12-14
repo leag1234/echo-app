@@ -1529,16 +1529,17 @@ function holdFor(onHold) {
   const stop = () => { clearTimeout(timer); timer = null; };
   return {
     oncontextmenu: (e) => { e.preventDefault(); stop(); ui.held = true; onHold(); },
-    onpointerdown: (e) => { if (e.pointerType === "mouse") return; stop(); timer = setTimeout(() => { timer = null; ui.held = true; onHold(); }, 450); },
+    // A new press starts afresh: a right click, or a long press no click followed, must not swallow the next tap.
+    onpointerdown: (e) => { ui.held = false; if (e.pointerType === "mouse") return; stop(); timer = setTimeout(() => { timer = null; ui.held = true; onHold(); }, 450); },
     onpointerup: stop, onpointercancel: stop, onpointerleave: stop, onpointermove: (e) => { if (Math.abs(e.movementY) > 4) stop(); },
   };
 }
 const unlessHeld = (fn) => () => { if (ui.held) { ui.held = false; return; } fn(); };
 function renderConvSheet() {
-  if (!ui.convSheet) return null;
+  if (!ui.convSheet) { ui.held = false; return null; } // closed: the press that opened it is over
   const c = client.convs.find((x) => x.id === ui.convSheet.id);
   if (!c) { ui.convSheet = null; return null; }
-  const close = () => { ui.convSheet = null; render(); };
+  const close = () => { ui.convSheet = null; ui.held = false; render(); };
   const name = convTitle(c);
   const group = c.kind === "group";
   const body = ui.convSheet.rename ? renameForm(c, close) : ui.convSheet.confirm ? [
@@ -1917,7 +1918,7 @@ function renderGroup() {
   if (!c) return go({ name: "home" });
   const people = c.people || c.members.map((name, i) => ({ name, devices: [], me: i === c.myIndex, creator: i === 0 }));
   const creator = (people.find((p) => p.creator) || people[0]).name;
-  const mine = c.role === "creator";
+  const mine = client.isAdmin(c); // this device manages the group (adds, removes)
   const pendingInv = client.invites.filter((i) => i.groupConvId === c.id && i.status === "pending");
   const isBotConv = (d) => d.people?.some((p) => p.bot && !p.me);
   const directs = client.convs.filter((d) => d.kind === "direct" && !isBotConv(d) && !pendingInv.some((i) => i.label === convTitle(d)) && !c.members.includes(d.peerName));
@@ -1940,9 +1941,9 @@ function renderGroup() {
         h("span", { class: "row-main" }, h("span", { class: "row-title" }, p.name, p.me ? ` ${t("group.you")}` : "", p.bot ? botTag(p.bot, p.fpr) : null),
           h("span", { class: "hint" }, [p.creator ? t("group.creator") : null, p.devices.length ? t("group.devices", { n: p.devices.length + 1 }) : null, !p.me && !p.bot ? memberLine(c, p) : null].filter(Boolean).join(" · ")))),
         h("span", { class: "row-main member-actions" },
-          p.bot || (c.myIndex === 0 && !p.me) ? h("span", { class: "row-actions" },
+          p.bot || (mine && !p.me) ? h("span", { class: "row-actions" },
             p.bot ? h("button", { type: "button", class: "link", onclick: () => go({ name: "botinfo", id: c.id, person: p.person }) }, t("bot.info")) : null,
-            c.myIndex === 0 && !p.me ? h("button", { type: "button", class: "link danger", onclick: async (e) => {
+            mine && !p.me ? h("button", { type: "button", class: "link danger", onclick: async (e) => {
               if (!(await ask({ title: t("group.removeConfirm", { name: p.name }), ok: t("group.remove"), danger: true }))) return;
               e.target.disabled = true;
               await client.removeMember(c.id, p.person);
@@ -1967,8 +1968,10 @@ function renderGroup() {
       : null,
     colourCard(c),
     c.removed || c.left ? null : h("section", { class: "card" },
-      c.myIndex === 0
-        ? h("p", { class: "hint" }, t("group.creatorCannotLeave"))
+      mine
+        ? [client.canHandOver(c) ? h("button", { type: "button", onclick: () => go({ name: "handover", id: c.id }) }, t("group.handOver")) : null,
+          h("p", { class: "hint" }, t("group.creatorCannotLeave")),
+          client.canHandOver(c) ? h("button", { type: "button", class: "danger-btn", onclick: () => go({ name: "handover", id: c.id, leave: true }) }, t("group.handOverAndLeave")) : null]
         : h("button", { class: "danger-btn", onclick: async () => {
             if (!(await ask({ title: t("group.leaveConfirm", { group: c.name }), ok: t("group.leave"), danger: true }))) return;
             await client.leaveGroup(c.id);
@@ -2015,10 +2018,11 @@ function renderMember() {
   const line = (label, value) => h("li", {}, h("span", { class: "t-label muted" }, label), h("span", {}, value));
   // Invitations of this group that someone used, not yet tied to a member (made before Echo noted who
   // came in with which): the person says which one this was.
-  const unlinked = inv || c.myIndex !== 0 ? [] : client.invites.filter((i) => i.groupConvId === c.id && i.status === "used" && !i.person);
+  const unlinked = inv || !client.isAdmin(c) ? [] : client.invites.filter((i) => i.groupConvId === c.id && i.status === "used" && !i.person);
   const dm = privateRec(c, p.person);
   const dmOpen = dm?.convId && client.convs.some((x) => x.id === dm.convId);
   const canDm = !p.me && !p.bot && !c.removed && !c.left;
+  const canGive = !p.me && !p.bot && client.canHandOver(c);
   return [
     h("header", { class: "bar" }, back({ name: "group", id: c.id })),
     h("div", { class: "details-head" }, avatar(p.name, p.avatar, { huge: true }), h("h1", { class: "t-title-l" }, p.name),
@@ -2045,6 +2049,46 @@ function renderMember() {
           h("span", { class: "row-main" }, h("span", { class: "row-title" }, k?.name || i.contact?.name || i.label),
             h("span", { class: "row-sub" }, [i.contact?.tel, i.contact?.email].filter(Boolean).join(" · ") || t("group.invitedInChat")))));
       })) : null),
+    canGive ? h("section", { class: "card" },
+      h("button", { type: "button", onclick: async (e) => { if (await handOverTo(c, p, false, e.currentTarget)) go({ name: "group", id: c.id }); } }, t("member.handOver", { name: p.name })),
+      h("p", { class: "hint" }, t("group.handOverHint"))) : null,
+  ];
+}
+
+// --- handing a group over (its admin) ----------------------------------------------------------
+// To someone else, who then adds and removes members; optionally leaving the group afterwards.
+async function handOverTo(c, p, leave, btn) {
+  const waiting = client.invites.some((i) => i.groupConvId === c.id && i.status === "pending");
+  if (!(await ask({ title: t(leave ? "group.handOverLeaveConfirm" : "group.handOverConfirm", { group: c.name, name: p.name }),
+    lines: [t("group.handOverWhat", { name: p.name }), waiting ? t("group.handOverInvites") : null].filter(Boolean),
+    ok: t(leave ? "group.handOverAndLeave" : "group.handOver"), danger: leave }))) return false;
+  if (btn) btn.disabled = true;
+  try {
+    return await client.handOver(c.id, p.person, { leave });
+  } catch (e) {
+    notices.push(errText(e));
+    render();
+    return false;
+  } finally { if (btn) btn.disabled = false; }
+}
+function renderHandOver() {
+  const c = client.convs.find((x) => x.id === view.id);
+  if (!c || !client.canHandOver(c)) return go(c ? { name: "group", id: c.id } : { name: "home" });
+  const others = (c.people || []).filter((p) => !p.me && !p.bot);
+  const leave = !!view.leave; // read now: once handed over, this page gives way to the group's
+  return [
+    h("header", { class: "bar" }, back({ name: "group", id: c.id })),
+    h("div", { class: "details-head" }, h("h1", { class: "t-title-l" }, t("group.handOverTitle")),
+      h("p", { class: "t-body-s muted" }, t(leave ? "group.handOverLeaveHint" : "group.handOverHint"))),
+    h("section", { class: "card" }, others.length
+      ? h("ul", { class: "people-list handover-list" }, others.map((p) => h("li", {},
+        h("button", { type: "button", class: "member-btn", onclick: async (e) => {
+          if (!(await handOverTo(c, p, leave, e.currentTarget))) return;
+          go({ name: leave ? "chat" : "group", id: c.id });
+        } }, avatar(p.name, p.avatar, { small: true }),
+          h("span", { class: "row-main" }, h("span", { class: "row-title" }, p.name),
+            p.devices.length ? h("span", { class: "hint" }, t("group.devices", { n: p.devices.length + 1 })) : null)))))
+      : h("p", { class: "hint" }, t("group.handOverNobody"))),
   ];
 }
 
@@ -2497,13 +2541,13 @@ function renderBotInfo() {
     h("section", { class: "card" },
       !group ? h("button", { type: "button", class: c.blocked ? "" : "danger-btn", onclick: async () => { await client.setBlocked(c.id, !c.blocked); go({ name: "chat", id: c.id }); } },
         c.blocked ? t("bot.unblock") : t("bot.block")) : null,
-      group && c.myIndex === 0 ? h("button", { type: "button", class: "danger-btn", onclick: async (e) => {
+      group && client.isAdmin(c) ? h("button", { type: "button", class: "danger-btn", onclick: async (e) => {
         if (!(await ask({ title: t("group.removeConfirm", { name: p.name }), ok: t("bot.removeFromGroup"), danger: true }))) return;
         e.target.disabled = true;
         await client.removeMember(c.id, p.person);
         go({ name: "group", id: c.id });
       } }, t("bot.removeFromGroup")) : null,
-      group && c.myIndex !== 0 ? h("p", { class: "hint" }, t("bot.onlyCreatorRemoves")) : null),
+      group && !client.isAdmin(c) ? h("p", { class: "hint" }, t("bot.onlyCreatorRemoves")) : null),
   ];
 }
 
@@ -3130,7 +3174,7 @@ const SPLIT_VIEWS = ["home", "chat", "pending", "group", "verify", "contacts", "
 const VIEWS = {
   home: renderHome, archived: renderArchived, compose: renderCompose, send: renderSend, pending: renderPending, join: renderJoin,
   newgroup: renderNewGroup, group: renderGroup, chat: renderChat, verify: renderVerify, security: renderSecurity,
-  member: renderMember, forward: renderForward, search: renderSearch, linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
+  member: renderMember, handover: renderHandOver, forward: renderForward, search: renderSearch, linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
 
 // Optional module: the Publications preview (web/app/social/). Deleting that folder removes the tab; the
