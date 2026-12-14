@@ -670,6 +670,7 @@ export default {
   "tor.askOff2": "Gesprekken die in de Tor-modus zijn begonnen, pauzeren tot je hem weer aanzet.",
   "tor.pausedTor": "Begonnen in de Tor-modus: dit gesprek wacht tot je de Tor-modus weer aanzet (Profiel en instellingen).",
   "tor.pausedClear": "Begonnen buiten de Tor-modus: dit gesprek wacht tot je de Tor-modus uitzet (Profiel en instellingen).",
+  "tor.groupTooBig": "Deze groep is te groot geworden voor Tor Browser: sommige berichten kunnen hier niet worden gelezen. Open hem in de Android-app van Echo, in de Tor-modus.",
   "tor.notConnected": "Niet verbonden via Tor. Open Echo in Tor Browser.",
   "tor.badgeTitle": "Tor-modus: je IP-adres is verborgen voor de relays",
   "tor.filesOff": "Foto's, bestanden en spraakberichten zijn uitgeschakeld in Tor-modus (bestandsservers staan buiten Tor).",

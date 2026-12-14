@@ -659,9 +659,10 @@ export class Client {
     if (!s) throw new Error(`unsupported MLS suite ${id}`);
     return s;
   }
-  // Suite of new conversations: post-quantum, except groups created with { pq: false } (large groups).
+  // Suite of new conversations: post-quantum, except groups created with { pq: false } (large groups)
+  // and groups created in Tor Browser (no file servers there, so a post-quantum group would stop at 9).
   newSuite(kind = "direct", pq) {
-    return (kind === "group" ? (pq ?? (PQ_GROUPS_DEFAULT && !this.tor)) : pq ?? true) ? PQ_CIPHERSUITE : CIPHERSUITE;
+    return (kind === "group" ? (pq ?? (PQ_GROUPS_DEFAULT && this.canBlobNet())) : pq ?? true) ? PQ_CIPHERSUITE : CIPHERSUITE;
   }
 
   async init() {
@@ -689,7 +690,7 @@ export class Client {
       c.codeVersion = 2;
       this.setState(c, this.loadState(c));
     }
-    // Tor mode: the onion relays and nothing else (conversations started outside Tor mode wait).
+    // Tor mode (conversations started outside Tor mode wait, see onNet).
     this.tor = this.prefs.tor === true;
     // In the Android app, Tor mode sends every request of the page through Tor (EchoTor.java): files can
     // then go to the file servers through Tor too. In Tor Browser as well, but there Echo cannot tell.
@@ -2097,7 +2098,8 @@ export class Client {
 
   // --- incoming events ---------------------------------------------------------------------
   // Big events can go through file servers (not in Tor mode; tests can turn it off with blobsOff).
-  canBlob() { return (!this.tor || this.torProxied) && !this.blobsOff; }
+  canBlob() { return this.canBlobNet() && !this.blobsOff; }
+  canBlobNet() { return !this.tor || this.torProxied; }
   // An event whose content is too big for the relays: stored as a file, the event points to it.
   async bigEvent(params) {
     // Tor mode: one of the two onion relays (strfry, bitcoiner.social) refuses events over 64 KB.
@@ -2127,6 +2129,15 @@ export class Client {
     // Ours first (a tag we follow), before anything is downloaded for it.
     const h = evt.tags.find((t) => Array.isArray(t) && t[0] === "h")?.[1];
     if (typeof h !== "string" || !this.subscribedTags?.has(h)) return;
+    if (evt.content.startsWith(BLOB_PREFIX) && !this.canBlobNet()) {
+      // Tor Browser: a file server would be reached outside what Echo knows to be Tor. A post-quantum group
+      // made in the Android app's Tor mode sends its big events (past about 6 people) that way: say so once.
+      this.seen.add(evt.id);
+      const c = this.convs.find((c) => c.tag === h || this.ctlTag(c) === h);
+      if (c && !c.tooBigHere) { c.tooBigHere = true; c.messages.push(this.sysMsg("tor.groupTooBig")); await this.save(); }
+      else if (!c && !this.tooBigNoticed) { this.tooBigNoticed = true; this.onNotice?.(this.t("tor.groupTooBig")); }
+      return;
+    }
     if (evt.content.startsWith(BLOB_PREFIX)) {
       // Fetched before being marked as seen: if the file server fails, the event comes again later.
       try { evt = await this.unpackEvent(evt); } catch (e) { console.warn("big event not fetched", e); return; }

@@ -670,6 +670,7 @@ export default {
   "tor.askOff2": "Unterhaltungen, die im Tor-Modus begonnen wurden, pausieren, bis du ihn wieder einschaltest.",
   "tor.pausedTor": "Im Tor-Modus begonnen: Diese Unterhaltung wartet, bis du den Tor-Modus wieder einschaltest (Profil und Einstellungen).",
   "tor.pausedClear": "Außerhalb des Tor-Modus begonnen: Diese Unterhaltung wartet, bis du den Tor-Modus ausschaltest (Profil und Einstellungen).",
+  "tor.groupTooBig": "Diese Gruppe ist für den Tor Browser zu groß geworden: Manche ihrer Nachrichten lassen sich hier nicht lesen. Öffne sie in der Android-App von Echo, im Tor-Modus.",
   "tor.notConnected": "Nicht über Tor verbunden. Öffne Echo im Tor Browser.",
   "tor.badgeTitle": "Tor-Modus: Deine IP-Adresse ist vor den Relays verborgen",
   "tor.filesOff": "Fotos, Dateien und Sprachnachrichten sind im Tor-Modus deaktiviert (Dateiserver liegen außerhalb von Tor).",

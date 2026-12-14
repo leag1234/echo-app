@@ -669,6 +669,7 @@ export default {
   "tor.askOff2": "在 Tor 模式下开始的对话会暂停，直到你重新开启 Tor 模式。",
   "tor.pausedTor": "在 Tor 模式下开始：此对话会等到你重新开启 Tor 模式（个人资料和设置）。",
   "tor.pausedClear": "在 Tor 模式外开始：此对话会等到你关闭 Tor 模式（个人资料和设置）。",
+  "tor.groupTooBig": "这个群组对 Tor Browser 来说已经太大：部分消息无法在这里阅读。请在 Echo 的 Android 应用中以 Tor 模式打开。",
   "tor.notConnected": "未通过 Tor 连接。请在 Tor Browser 中打开 Echo。",
   "tor.badgeTitle": "Tor 模式：中继看不到你的 IP 地址",
   "tor.filesOff": "在 Tor 模式下，照片、文件和语音消息已关闭（文件服务器不在 Tor 内）。",

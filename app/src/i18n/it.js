@@ -670,6 +670,7 @@ export default {
   "tor.askOff2": "Le conversazioni iniziate in modalità Tor restano in pausa finché non la riattivi.",
   "tor.pausedTor": "Iniziata in modalità Tor: questa conversazione aspetta che tu riattivi la modalità Tor (Profilo e impostazioni).",
   "tor.pausedClear": "Iniziata fuori dalla modalità Tor: questa conversazione aspetta che tu disattivi la modalità Tor (Profilo e impostazioni).",
+  "tor.groupTooBig": "Questo gruppo è diventato troppo grande per Tor Browser: alcuni dei suoi messaggi non si possono leggere qui. Aprilo nell'app Android di Echo, in modalità Tor.",
   "tor.notConnected": "Non connesso tramite Tor. Apri Echo in Tor Browser.",
   "tor.badgeTitle": "Modalità Tor: il tuo indirizzo IP è nascosto ai relay",
   "tor.filesOff": "Foto, file e messaggi vocali sono disattivati in modalità Tor (i server dei file sono fuori da Tor).",
