@@ -513,6 +513,9 @@ details.known[open] .chev { transform: rotate(90deg); }
 .profile-head { display: flex; align-items: center; gap: var(--space-3); }
 .details-head { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-1); padding: var(--space-2) 0 var(--space-6); }
 .details-head h1 { margin-top: var(--space-3); overflow-wrap: anywhere; }
+.rename-btn { width: 2.25rem; height: 2.25rem; min-height: 0; margin-left: var(--space-1); vertical-align: middle; color: var(--text-muted); }
+.rename-btn .i { width: 1.1rem; height: 1.1rem; }
+.sheet > input { margin-bottom: var(--space-1); }
 
 /* safety code */
 .emoji-code { display: grid; grid-template-columns: repeat(5, 3.5rem); gap: var(--space-2); justify-content: center; margin: var(--space-2) auto; }

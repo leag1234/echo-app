@@ -1541,7 +1541,7 @@ function renderConvSheet() {
   const close = () => { ui.convSheet = null; render(); };
   const name = convTitle(c);
   const group = c.kind === "group";
-  const body = ui.convSheet.confirm ? [
+  const body = ui.convSheet.rename ? renameForm(c, close) : ui.convSheet.confirm ? [
     h("p", { class: "sheet-preview" }, t(group ? "conv.deleteGroupConfirm" : "conv.deleteConfirm", { name })),
     h("button", { type: "button", class: "danger", onclick: async () => { ui.convSheet = null; if (view.id === c.id) view = { name: "home" }; await client.deleteConv(c.id); render(); } }, icon("trash-2"), t("conv.deleteYes")),
     h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")),
@@ -1553,6 +1553,7 @@ function renderConvSheet() {
       ? [["conv.mute1h", 3600e3], ["conv.mute8h", 8 * 3600e3], ["conv.muteAlways", null]].map(([k, ms]) =>
           h("button", { type: "button", onclick: async () => { ui.convSheet = null; await client.setMuted(c.id, ms == null ? null : Date.now() + ms); render(); } }, icon("bell-off"), t(k)))
       : [h("button", { type: "button", onclick: () => { ui.convSheet.mute = true; render(); } }, icon("bell-off"), t("conv.mute"))]),
+    client.canRename(c) ? h("button", { type: "button", onclick: () => { ui.convSheet.rename = true; render(); } }, icon("pencil"), t("conv.rename")) : null,
     h("button", { type: "button", onclick: () => { ui.convSheet = null; ui.searchQ = ""; go({ name: "search", id: c.id }); } }, icon("search"), t("conv.search")),
     h("button", { type: "button", onclick: async () => { ui.convSheet = null; await client.setArchived(c.id, !c.archived); render(); } }, icon("archive"), t(c.archived ? "conv.unarchive" : "conv.archive")),
     h("button", { type: "button", class: "danger", onclick: () => { ui.convSheet.confirm = true; render(); } }, icon("trash-2"), t("conv.delete")),
@@ -1560,6 +1561,28 @@ function renderConvSheet() {
   ];
   return h("div", { class: "sheet-backdrop", onclick: (e) => { if (e.target === e.currentTarget && !justOpened()) close(); } },
     h("div", { class: "sheet", role: "dialog", "aria-label": t("conv.actions") }, ...body));
+}
+// Renaming, in the conversation's sheet: a group for everyone (its creator only), a 1:1 on this device.
+function renameForm(c, close) {
+  const group = c.kind === "group";
+  const draft = ui.convSheet.draft ?? (group ? c.name : convTitle(c)) ?? "";
+  const input = h("input", { id: "rename-input", type: "text", maxlength: 60, value: draft, autocomplete: "off", "aria-label": t("conv.renameLabel"),
+    placeholder: group ? "" : c.peerName || "", oninput: (e) => { ui.convSheet.draft = e.target.value; },
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } } });
+  const save = async () => {
+    const v = input.value.trim();
+    if (group && !v) { input.focus(); return; }
+    await client.renameConv(c.id, v);
+    close();
+  };
+  if (!ui.convSheet.focused) { ui.convSheet.focused = true; setTimeout(() => { input.focus(); input.select(); }, 0); }
+  return [
+    h("p", { class: "t-title-s" }, t(group ? "conv.renameGroup" : "conv.renameDirect")),
+    input,
+    h("p", { class: "hint" }, group ? t("conv.renameGroupHint") : t("conv.renameDirectHint", { name: c.peerName || "?" })),
+    h("button", { type: "button", class: "primary", onclick: save }, t("settings.save")),
+    h("button", { type: "button", class: "muted", onclick: close }, t("common.cancel")),
+  ];
 }
 function renderArchived() { return renderHome({ archived: true }); }
 function renderHome({ archived = false } = {}) {
@@ -1902,7 +1925,10 @@ function renderGroup() {
   const boxes = directs.map((d) => ({ d, box: h("input", { type: "checkbox", id: `a-${d.id}` }) }));
   return [
     h("header", { class: "bar" }, back({ name: "chat", id: c.id })),
-    h("div", { class: "details-head" }, avatar(c.name, groupPic(c), { group: true, huge: true }), h("h1", { class: "t-title-l" }, c.name), h("p", { class: "t-body-s muted" }, t("group.members", { n: c.members.length }))),
+    h("div", { class: "details-head" }, avatar(c.name, groupPic(c), { group: true, huge: true }), h("h1", { class: "t-title-l" }, c.name,
+      client.canRename(c) ? h("button", { type: "button", class: "icon-btn rename-btn", "aria-label": t("conv.rename"), title: t("conv.rename"),
+        onclick: () => { ui.convSheet = { id: c.id, rename: true }; ui.sheetAt = Date.now(); render(); } }, icon("pencil")) : null),
+      h("p", { class: "t-body-s muted" }, t("group.members", { n: c.members.length }))),
     !c.removed && !c.left && c.myPerson && c.myPerson === client.creatorPerson(c) ? groupPicCard(c) : null,
     h("section", { class: "card" },
       h("p", { class: "section-title" }, t("group.membersTitle")),

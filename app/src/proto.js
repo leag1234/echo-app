@@ -506,6 +506,10 @@ function cleanPayloadOf(m, now) {
   if (m.t === "gpic") { // a group's picture (emoji or tiny photo), set by its creator
     return Number.isFinite(m.v) && m.v > 0 ? { id: m.id, ts, t: m.t, ...cleanGroupPic(m) } : null;
   }
+  if (m.t === "gname") { // a group's new name, set by its creator
+    const n = nameStr(m.n, 60);
+    return n && Number.isFinite(m.v) && m.v > 0 ? { id: m.id, ts, t: m.t, n, v: m.v } : null;
+  }
   if (m.t === "gone") {
     const to = Array.isArray(m.to) ? m.to.slice(0, 200).map(cleanRef).filter(Boolean) : [];
     return to.length ? { id: m.id, ts, t: m.t, to } : null;
@@ -1311,7 +1315,7 @@ export class Client {
       const kp = await generateKeyPackageWithKey({ credential, signatureKeyPair: sig, cipherSuite: impl });
       const kpMsg = encode(mlsMessageEncoder, { keyPackage: kp.publicPackage, wireformat: wireformats.mls_key_package, version: protocolVersions.mls10 });
       entries.push({
-        groupId: gid, creator: hex(getGroupMembers(state)[0].signaturePublicKey), kind: conv.kind, name: conv.name, tag: conv.tag, pic: conv.pic || undefined,
+        groupId: gid, creator: hex(getGroupMembers(state)[0].signaturePublicKey), kind: conv.kind, name: conv.name, nameV: conv.nameV || undefined, tag: conv.tag, pic: conv.pic || undefined,
         peerName: conv.peerName, label: conv.label, contact: conv.contact, relays: conv.relays, role: conv.role, verified: conv.verified, code: conv.code,
         messages: conv.messages.map(({ evt, ...m }) => m),
         kp: b64(encode(keyPackageEncoder, kp.publicPackage)), priv: b64(encode(privateKeyPackageEncoder, kp.privatePackage)),
@@ -1424,7 +1428,7 @@ export class Client {
         .map((m) => ({ ...cleanArchived(m), kind: ["system", "group-invite", "dm-invite"].includes(m.kind) ? "system" : undefined, ...cleanSysKey(m) }))
         .map((m) => (m.kind === "system" && typeof m.text !== "string" && !m.key ? { ...m, key: "system.groupInviteArchived", params: {}, text: this.t("system.groupInviteArchived") } : m));
       link.pending.push({
-        groupId: e.groupId, creator: e.creator, kind: e.kind, name: nameStr(e.name, 60), tag: e.tag, pic: e.kind === "group" ? cleanGroupPic(e.pic) : null, peerName: nameStr(e.peerName, 40), label: nameStr(e.label, 60),
+        groupId: e.groupId, creator: e.creator, kind: e.kind, name: nameStr(e.name, 60), nameV: Number.isFinite(e.nameV) && e.nameV > 0 ? e.nameV : undefined, tag: e.tag, pic: e.kind === "group" ? cleanGroupPic(e.pic) : null, peerName: nameStr(e.peerName, 40), label: nameStr(e.label, 60),
         contact: null, relays: hosts(e.relays).length ? hosts(e.relays) : this.relaysNow(), role: e.role === "creator" ? "member" : str(e.role, 10),
         verified: e.verified === true, code: str(e.code, 40), messages, kp: e.kp, priv: e.priv, at: Date.now(),
       });
@@ -1461,6 +1465,7 @@ export class Client {
       const conv = await this.newConv(state, { kind: p.kind, name: p.name, tag: p.tag, peerName: p.peerName, relays: p.relays, role: p.role, label: p.label });
       conv.viaLink = link.id;
       if (p.pic && !conv.pic) conv.pic = p.pic;
+      if (p.nameV && !conv.nameV) conv.nameV = p.nameV;
       conv.messages = [...p.messages, this.sysMsg("system.historyRestored", { device: link.label })];
       if (p.verified && p.code === conv.code) conv.verified = true;
       await this.resubscribe();
@@ -2615,6 +2620,35 @@ export class Client {
     });
   }
 
+  // --- renaming a conversation --------------------------------------------------------------------------
+  // A group: by its creator, for everyone, as a "gname" message (newcomers get the name in their welcome).
+  // A 1:1: a name of one's own for the other person, on this device only (the "label" an invitation had).
+  canRename(conv) {
+    if (!conv) return false;
+    if (conv.kind !== "group") return true;
+    return !conv.removed && !conv.left && !!conv.myPerson && conv.myPerson === this.creatorPerson(conv);
+  }
+  async renameConv(convId, name) {
+    return this.enqueue(async () => {
+      const conv = this.convs.find((c) => c.id === convId);
+      if (!this.canRename(conv)) return false;
+      const n = nameStr(name, 60);
+      if (conv.kind !== "group") {
+        if (n && n !== conv.peerName) conv.label = n; else delete conv.label;
+        await this.save();
+        return true;
+      }
+      if (!n) return false;
+      if (n === conv.name) return true;
+      conv.name = n;
+      conv.nameV = Math.max(Date.now(), (conv.nameV || 0) + 1);
+      conv.messages.push(this.sysMsg("system.youRenamedGroup", { group: n }));
+      await this._sendControl(conv, { t: "gname", n, v: conv.nameV });
+      await this.save();
+      return true;
+    });
+  }
+
   // --- avatar (emoji or photo) in every conversation ------------------------------------------------
   // The credential of a conversation keeps the avatar it was made with; a change travels as a "prof"
   // message in each conversation (the photo inline: no file server), sent again when someone joins.
@@ -2712,7 +2746,7 @@ export class Client {
       // again, later); the sender's, inside the encryption, is. Too old: never shown (2 minutes of clock skew).
       if (m.x && now - m.ts > (this.strictDeliveryMs ?? 20000) + 120000) return;
       if (m.t === "dm-invite" || m.t === "dm-stale") return this.onDm(conv, sender, m, res.newState);
-      if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "paid", "pay-close", "loc-update", "strict", "gone", "push", "call", "prof", "gpic", "rejoin"].includes(m.t)) return this.onMeta(conv, sender, m);
+      if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "paid", "pay-close", "loc-update", "strict", "gone", "push", "call", "prof", "gpic", "gname", "rejoin"].includes(m.t)) return this.onMeta(conv, sender, m);
       // Ids are chosen by senders: de-duplicate per sender key, so nobody can shadow someone else's message.
       const uid = `${sender?.key || "?"}:${m.id}`;
       if (conv.messages.some((x) => x.uid === uid)) return;
@@ -2842,6 +2876,16 @@ export class Client {
       if ((conv.pic?.v || 0) >= m.v) return;
       conv.pic = { a: m.a, d: m.d, v: m.v };
       if (mine) conv.picKey = this.picKey(conv);
+      this.save();
+      return;
+    }
+    if (m.t === "gname") {
+      // Like the picture: only the group's creator (any of their devices) renames it, for everyone.
+      if (conv.kind !== "group" || !sender?.person || sender.person !== this.creatorPerson(conv)) return;
+      if ((conv.nameV || 0) >= m.v) return;
+      const was = conv.name;
+      conv.name = m.n; conv.nameV = m.v;
+      if (was !== m.n) conv.messages.push(mine ? this.sysMsg("system.youRenamedGroup", { group: m.n }) : this.sysMsg("system.groupRenamed", { name: sender.name, group: m.n }));
       this.save();
       return;
     }
