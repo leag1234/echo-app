@@ -378,6 +378,7 @@ export default {
   "settings.language": "Language",
   "settings.notif": "Notifications",
   "settings.notifHint": "Even when Echo is closed: your device only gets “New message”, never the content or who wrote it.",
+  "settings.notifHintApp": "Even when Echo is closed: the push service only carries an empty wake-up; your phone fetches and decrypts the message itself, then shows what you choose below.",
   "settings.notifDenied": "The browser blocked notifications: allow them in its site settings.",
   "settings.preview": "Show the text in notifications",
   "settings.previewHint": "Otherwise: “New message”, without the content.",
@@ -419,6 +420,7 @@ export default {
   "settings.codeUnverifiedWarn": "Code not verified: open Echo in Safari, Chrome or Firefox to have it verified.",
 
   "notify.newMessage": "New message",
+  "notify.inviteAccepted": "{name} accepted your invitation",
 
   // --- produced by the protocol client (proto.js) -----------------------------------------------
   "notice.historyFailed": "History not received from {device}: {error}",
@@ -716,8 +718,9 @@ export default {
   "about.scamTitle": "No scams",
   "about.scam": "Echo will never ask you for money, codes or passwords. Bots are always marked as bots.",
   "mode.label": "Privacy mode",
-  "mode.standard": "Standard",
-  "mode.strict": "Strict · {n} min",
+  "mode.standard": "End-to-end encrypted",
+  "mode.strict": "Strict · deleted after {n} min",
+  "chat.e2eLower": "end-to-end encrypted",
   "mode.pending": "request waiting",
   "strict.placeholder": "Disappears {n} min after reading",
   "group.leave": "Leave the group",

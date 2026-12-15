@@ -370,6 +370,7 @@ export default {
   "settings.language": "Sprache",
   "settings.notif": "Benachrichtigungen",
   "settings.notifHint": "Auch wenn Echo geschlossen ist: Dein Gerät erhält nur „Neue Nachricht“, nie den Inhalt oder den Absender.",
+  "settings.notifHintApp": "Auch wenn Echo geschlossen ist: Der Benachrichtigungsdienst überträgt nur ein leeres Wecksignal; dein Telefon holt und entschlüsselt die Nachricht selbst und zeigt dann an, was du unten auswählst.",
   "settings.notifDenied": "Der Browser hat Benachrichtigungen blockiert: Erlaube sie in seinen Website-Einstellungen.",
   "settings.preview": "Text in Benachrichtigungen anzeigen",
   "settings.previewHint": "Sonst: „Neue Nachricht“, ohne Inhalt.",
@@ -411,6 +412,7 @@ export default {
   "settings.codeUnverifiedWarn": "Code nicht überprüft: Öffne Echo in Safari, Chrome oder Firefox, damit er überprüft wird.",
 
   "notify.newMessage": "Neue Nachricht",
+  "notify.inviteAccepted": "{name} hat deine Einladung angenommen",
 
   // --- produced by the protocol client (proto.js) -----------------------------------------------
   "notice.historyFailed": "Verlauf von {device} nicht empfangen: {error}",
@@ -708,8 +710,9 @@ export default {
   "about.scamTitle": "Keine Betrugsmaschen",
   "about.scam": "Echo wird dich nie um Geld, Codes oder Passwörter bitten. Bots sind immer als Bots gekennzeichnet.",
   "mode.label": "Privatsphäre-Modus",
-  "mode.standard": "Standard",
-  "mode.strict": "Streng · {n} Min.",
+  "mode.standard": "Ende-zu-Ende-verschlüsselt",
+  "mode.strict": "Streng · gelöscht nach {n} Min.",
+  "chat.e2eLower": "Ende-zu-Ende-verschlüsselt",
   "mode.pending": "Anfrage offen",
   "strict.placeholder": "Verschwindet {n} Min. nach dem Lesen",
   "group.leave": "Gruppe verlassen",

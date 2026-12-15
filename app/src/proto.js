@@ -634,8 +634,11 @@ function setReaction(msg, who, e) {
 const fingerprint = async (leaf) => b64u.enc((await sha256(leaf.signaturePublicKey)).slice(0, 16));
 
 export class Client {
-  constructor(store, { onChange, onRelayStatus, onNotice, onMessage, onPress, onConv } = {}) {
+  constructor(store, { onChange, onRelayStatus, onNotice, onMessage, onAlert, onPress, onConv } = {}) {
     this.store = store;
+    // Something worth a notification that is not a message (key and params of a line, in the interface
+    // language): someone joined a group, someone accepted our invitation.
+    this.onAlert = onAlert || (() => {});
     this.onPress = onPress || (() => {}); // someone pressed a button under one of our messages (bots)
     this.onConv = onConv || (() => {}); // a conversation was created or joined
     this.onMessage = onMessage || (() => {}); // a message from someone else arrived (notifications)
@@ -715,6 +718,7 @@ export class Client {
     this.pool = new Pool([...relays], {
       onEvent: (evt) => this.enqueue(() => this.onEvent(evt)),
       onStatus: (s) => this.onRelayStatus?.(s),
+      onEose: (sub, url) => { if (sub === "oc") (this.eose ||= new Set()).add(url); },
     });
     // Nothing goes out for a conversation of the other network (see onNet): a relay must never see the
     // same connection use a conversation started in Tor mode and one started outside it.
@@ -1531,6 +1535,20 @@ export class Client {
     });
   }
 
+  // Woken in the background (the Android app, page closed): wait until every relay that answers has sent what
+  // it stored for us (or timeoutMs), then until everything received is processed.
+  async caughtUp(timeoutMs = 15000) {
+    const t0 = Date.now();
+    const open = () => this.pool.relays.filter((r) => r.state === "open").map((r) => r.url);
+    while (Date.now() - t0 < timeoutMs) {
+      const o = open();
+      if (Date.now() - t0 > 2000 && o.length && o.every((u) => this.eose?.has(u))) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    await new Promise((r) => setTimeout(r, 1500)); // events that came with the last EOSE
+    await this.queue;
+  }
+
   enqueue(fn) {
     // Resolves with fn's result; on error the user gets a notice and callers get undefined.
     this.queue = this.queue.then(fn).catch((e) => {
@@ -1963,6 +1981,7 @@ export class Client {
     for (const tag of this.peeks.keys())
       filters.push({ kinds: [KIND], "#h": [tag], since: Math.floor(Date.now() / 1000) - 30 * 86400 });
     this.subscribedTags = new Set(filters.flatMap((f) => f["#h"]));
+    this.eose = new Set(); // the relays that have sent everything they stored for this subscription
     if (filters.length) this.pool.subscribe("oc", filters);
   }
 
@@ -2307,6 +2326,7 @@ export class Client {
     await this.resubscribe();
     await this.flushOutbox(conv, inv.outbox);
     inv.outbox = [];
+    try { this.onAlert(conv, "notify.inviteAccepted", { name }); } catch (e) { console.warn(e); }
   }
 
   // Single-use link used a second time: tell them (signed by our key), so that if *they* are the real
@@ -2384,6 +2404,7 @@ export class Client {
     await this.resubscribe();
     await this.flushOutbox(conv, inv.outbox);
     inv.outbox = [];
+    try { this.onAlert(conv, "notify.inviteAccepted", { name: body.n }); } catch (e) { console.warn(e); }
   }
 
   // Group invite accepted: the creator adds the newcomer with a commit that every member applies.
@@ -2870,7 +2891,10 @@ export class Client {
     for (const m of addedL.filter((m) => m.bot && !m.dev && conv.kind === "group")) conv.messages.push(this.sysMsg("system.botJoined", { name: m.name }, { bot: true }));
     for (const m of addedL.filter((m) => m.dev)) conv.messages.push(this.sysMsg(mine(m) ? "system.deviceAddedMe" : "system.deviceAdded", { name: m.name, device: m.dev }));
     for (const m of goneL.filter((m) => m.dev)) conv.messages.push(this.sysMsg(mine(m) ? "system.deviceRemovedMe" : "system.deviceRemoved", { name: m.name, device: m.dev }));
-    if (added.length) conv.messages.push(this.sysMsg("system.membersJoined", { n: added.length, names: added.join(", ") }, { moment: "joined" }));
+    if (added.length) {
+      conv.messages.push(this.sysMsg("system.membersJoined", { n: added.length, names: added.join(", ") }, { moment: "joined" }));
+      if (conv.kind === "group") try { this.onAlert(conv, "system.membersJoined", { n: added.length, names: added.join(", ") }); } catch (e) { console.warn(e); }
+    }
     if (gone.length) conv.messages.push(this.sysMsg("system.membersLeft", { n: gone.length, names: gone.join(", ") }));
   }
 

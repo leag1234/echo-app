@@ -370,6 +370,7 @@ export default {
   "settings.language": "Taal",
   "settings.notif": "Meldingen",
   "settings.notifHint": "Ook als Echo gesloten is: je apparaat krijgt alleen ‘Nieuw bericht’, nooit de inhoud of de afzender.",
+  "settings.notifHintApp": "Ook als Echo gesloten is: de meldingsdienst stuurt alleen een leeg weksignaal; je telefoon haalt het bericht zelf op, ontsleutelt het en toont wat je hieronder kiest.",
   "settings.notifDenied": "De browser heeft meldingen geblokkeerd: sta ze toe in de site-instellingen van de browser.",
   "settings.preview": "Tekst tonen in meldingen",
   "settings.previewHint": "Anders: ‘Nieuw bericht’, zonder de inhoud.",
@@ -411,6 +412,7 @@ export default {
   "settings.codeUnverifiedWarn": "Code niet geverifieerd: open Echo in Safari, Chrome of Firefox om hem te laten verifiëren.",
 
   "notify.newMessage": "Nieuw bericht",
+  "notify.inviteAccepted": "{name} heeft je uitnodiging aangenomen",
 
   // --- produced by the protocol client (proto.js) -----------------------------------------------
   "notice.historyFailed": "Geschiedenis niet ontvangen van {device}: {error}",
@@ -708,8 +710,9 @@ export default {
   "about.scamTitle": "Geen oplichting",
   "about.scam": "Echo vraagt je nooit om geld, codes of wachtwoorden. Bots worden altijd als bot aangeduid.",
   "mode.label": "Privacymodus",
-  "mode.standard": "Standaard",
-  "mode.strict": "Strikt · {n} min",
+  "mode.standard": "End-to-end versleuteld",
+  "mode.strict": "Strikt · gewist na {n} min",
+  "chat.e2eLower": "end-to-end versleuteld",
   "mode.pending": "verzoek wacht",
   "strict.placeholder": "Verdwijnt {n} min na het lezen",
   "group.leave": "Groep verlaten",

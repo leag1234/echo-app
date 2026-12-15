@@ -371,6 +371,7 @@ export default {
   "settings.language": "Langue",
   "settings.notif": "Notifications",
   "settings.notifHint": "Même quand Echo est fermé : votre appareil reçoit seulement « Nouveau message », jamais le contenu ni l'expéditeur.",
+  "settings.notifHintApp": "Même quand Echo est fermé : le service de notification ne transmet qu'un réveil vide ; votre téléphone récupère et déchiffre lui-même le message, puis affiche ce que vous choisissez ci-dessous.",
   "settings.notifDenied": "Notifications refusées par le navigateur : autorisez-les dans ses réglages du site.",
   "settings.preview": "Afficher le texte dans la notification",
   "settings.previewHint": "Sinon : « Nouveau message », sans le contenu.",
@@ -412,6 +413,7 @@ export default {
   "settings.codeUnverifiedWarn": "Code non vérifié : ouvrez Echo dans Safari, Chrome ou Firefox pour la vérification.",
 
   "notify.newMessage": "Nouveau message",
+  "notify.inviteAccepted": "{name} a accepté votre invitation",
 
   // --- produced by the protocol client (proto.js) -----------------------------------------------
   "notice.historyFailed": "Historique non reçu de {device} : {error}",
@@ -707,8 +709,9 @@ export default {
   "about.scamTitle": "Pas d'arnaque",
   "about.scam": "Echo ne vous demandera jamais d'argent, de code ni de mot de passe. Les bots sont toujours signalés comme bots.",
   "mode.label": "Mode de confidentialité",
-  "mode.standard": "Standard",
-  "mode.strict": "Strict · {n} min",
+  "mode.standard": "Chiffré de bout en bout",
+  "mode.strict": "Strict · effacé après {n} min",
+  "chat.e2eLower": "chiffré de bout en bout",
   "mode.pending": "demande en attente",
   "strict.placeholder": "Disparaît {n} min après lecture",
   "group.leave": "Quitter le groupe",

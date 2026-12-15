@@ -369,6 +369,7 @@ export default {
   "settings.language": "语言",
   "settings.notif": "通知",
   "settings.notifHint": "即使 Echo 已关闭：设备只会收到“新消息”，不会收到内容或发送者。",
+  "settings.notifHintApp": "即使 Echo 已关闭：通知服务只传送一个空的唤醒信号；你的手机自行获取并解密消息，然后按你在下方的选择显示。",
   "settings.notifDenied": "浏览器已阻止通知：请在其网站设置中允许。",
   "settings.preview": "在通知中显示消息内容",
   "settings.previewHint": "否则只显示“新消息”，不含内容。",
@@ -410,6 +411,7 @@ export default {
   "settings.codeUnverifiedWarn": "代码未验证：请在 Safari、Chrome 或 Firefox 中打开 Echo 进行验证。",
 
   "notify.newMessage": "新消息",
+  "notify.inviteAccepted": "{name} 接受了你的邀请",
 
   // --- produced by the protocol client （proto.js） -----------------------------------------------
   "notice.historyFailed": "未收到来自 {device} 的历史记录：{error}",
@@ -707,8 +709,9 @@ export default {
   "about.scamTitle": "没有骗局",
   "about.scam": "Echo 绝不会向你索要钱款、验证码或密码。机器人始终会标明是机器人。",
   "mode.label": "隐私模式",
-  "mode.standard": "标准",
-  "mode.strict": "严格 · {n} 分钟",
+  "mode.standard": "端到端加密",
+  "mode.strict": "严格 · {n} 分钟后删除",
+  "chat.e2eLower": "端到端加密",
   "mode.pending": "请求待确认",
   "strict.placeholder": "阅读 {n} 分钟后消失",
   "group.leave": "退出群组",

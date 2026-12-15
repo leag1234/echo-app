@@ -2190,19 +2190,27 @@ function renderChat() {
   const peer = group ? null : c.people?.find((p) => !p.me);
   const n = c.members.length;
   const bots = (c.people || []).filter((p) => p.bot && !p.me).length;
-  // The encryption banner is gone: a lock and "encrypted" in the subtitle say it, "Verify" until verified.
-  const sub = group ? [icon("lock", "inline"), `${t("group.members", { n })}${bots ? t("chat.botsAmong", { n: bots }) : ""} · ${t("common.encrypted")}`]
-    : peer?.bot ? [icon("lock", "inline"), `${t("common.bot")} · ${t("common.encrypted")}`]
-    : c.verified ? [icon("shield-check", "inline"), t("verify.verified")]
-    : [icon("lock", "inline"), t("common.encrypted"), " · ", h("span", { class: "sub-link" }, t("chat.verify"))];
+  const titleGo = () => go(group ? { name: "group", id: c.id } : peer?.bot ? { name: "botinfo", id: c.id, person: peer.person } : { name: "verify", id: c.id });
+  const bot1 = !!peer?.bot;
+  const s = c.strict || {};
+  const strictOn = !!s.active;
+  const pending = !strictOn && (s.me || s.peer) || strictOn && (!s.me || !s.peer);
+  const modeLabel = strictOn ? t("mode.strict", { n: Math.round(s.ttl / 60) }) : t("mode.standard");
+  const modeLine = group || bot1
+    ? h("span", { class: "mode-line" }, icon("lock"), h("span", {}, `${group ? `${t("group.members", { n })}${bots ? t("chat.botsAmong", { n: bots }) : ""} · ` : `${t("common.bot")} · `}${t("chat.e2eLower")}`))
+    : h("button", { type: "button", class: "mode-line", "aria-label": `${t("mode.label")}: ${modeLabel}${pending ? ` (${t("mode.pending")})` : ""}`, onclick: () => { ui.panel = { kind: "mode", convId: c.id }; render(); } },
+      icon(strictOn ? "lock-keyhole" : "lock"), h("span", {}, modeLabel), pending ? h("span", { class: "mode-dot", "aria-hidden": "true" }) : null);
   return [
     h("header", { class: "bar chat-bar" },
       back(),
-      h("button", { class: "title-button", onclick: () => go(group ? { name: "group", id: c.id } : peer?.bot ? { name: "botinfo", id: c.id, person: peer.person } : { name: "verify", id: c.id }) },
-        avatar(convTitle(c), convPic(c, peer), { group, small: true, verified: c.verified, bot: !!peer?.bot }),
-        h("span", { class: "tb-text" }, h("span", { class: "title t-title-m" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null), h("span", { class: "sub t-label" }, sub))),
-      callButtons(c),
-      modeBadge(c)),
+      h("div", { class: "chat-head" },
+        h("button", { class: "title-button chat-avatar", onclick: titleGo }, avatar(convTitle(c), convPic(c, peer), { group, small: true, verified: c.verified, bot: bot1 })),
+        h("button", { class: "title-button chat-name", onclick: titleGo },
+          h("span", { class: "title t-title-m" }, convTitle(c), peer?.bot ? botTag(peer.bot, peer.fpr) : null),
+          c.verified ? h("span", { class: "shield", "aria-label": t("verify.verified"), title: t("verify.verified") }, icon("shield-check")) : null),
+        // The call buttons on the name's line: the state line under it gets the whole width.
+        h("span", { class: "chat-calls" }, callButtons(c)),
+        modeLine)),
     strictBanner(c),
     ongoingCallBanner(c),
     messageList([...c.messages, ...scheduledItems(c)], { group, conv: c }),
@@ -2506,18 +2514,6 @@ function groupStatus(c) {
   return `${fmtDur((Date.now() - (c.connected || Date.now())) / 1000)} · ${t("call.groupPeople", { n })}`;
 }
 
-// Which mode this conversation is in, always visible in its header: Standard or Strict (with its timer).
-function modeBadge(c) {
-  if (c.kind !== "direct" || c.people?.some((p) => p.bot && !p.me) || c.removed) return null;
-  const s = c.strict || {};
-  const on = s.active;
-  const pending = !on && (s.me || s.peer) || on && (!s.me || !s.peer);
-  const label = on ? t("mode.strict", { n: Math.round(s.ttl / 60) }) : t("mode.standard");
-  return h("button", { type: "button", class: `mode-badge${on ? " strict" : ""}${pending ? " pending" : ""}`,
-    "aria-label": `${t("mode.label")}: ${label}${pending ? ` (${t("mode.pending")})` : ""}`,
-    onclick: () => { ui.panel = { kind: "mode", convId: c.id }; render(); } },
-    icon(on ? "lock-keyhole" : "lock"), h("span", {}, label), pending ? h("span", { class: "mode-dot", "aria-hidden": "true" }) : null);
-}
 // A group call going on that we are not in (missed the ringing, declined it, or opened Echo later).
 function ongoingCallBanner(c) {
   const o = c.kind === "group" && !c.left && !c.removed && calls?.ongoingIn(c.id);
@@ -3308,6 +3304,7 @@ function render() {
 
 // Re-render on data changes, except on the screens where the user is filling a form or sending links.
 function onChange() {
+  if (background) return; // woken in the background: nothing is drawn
   if (ui.sheet || ui.panel) return; // a menu or form is open: do not rebuild the screen under the finger
   if (["compose", "send", "newgroup", "security", "write"].includes(view.name)) return;
   if ((view.name === "linkconfirm" && !view.linkId) || (view.name === "linknew" && !view.id)) return; // being filled in
@@ -3603,6 +3600,9 @@ function profileCard() {
 // Notifications without any server: shown while the app is open in the background (a tab, or a phone
 // that has not frozen the page yet). Closed app = nothing, until a push service exists.
 const canNotify = "Notification" in window;
+// The Android app, woken while closed (BackgroundFetch.java): the page runs unseen for a few seconds, to post
+// real notifications in place of the generic "New message", then says it is done.
+const background = location.hash === "#bg";
 async function enableNotifications() {
   if (!canNotify) return false;
   const perm = await Notification.requestPermission();
@@ -3735,7 +3735,7 @@ async function disablePush() {
 // only, "discreet" neither who nor which group, "none" nothing. A muted conversation shows nothing.
 const notifyLevel = () => client.prefs.notifyLevel || "full";
 async function notify(conv, m) {
-  if (!canNotify || !client.prefs.notify || Notification.permission !== "granted" || document.visibilityState === "visible") return;
+  if (!canNotify || !client.prefs.notify || Notification.permission !== "granted" || (document.visibilityState === "visible" && !background)) return;
   const level = notifyLevel();
   if (level === "none" || client.isMuted(conv)) return;
   const who = conv.kind === "group" ? (m.mentionsMe ? t("mention.notify", { name: m.sender, group: conv.name }) : `${m.sender} · ${conv.name}`) : convTitle(conv);
@@ -3747,6 +3747,20 @@ async function notify(conv, m) {
     if (reg) return reg.showNotification(title, opts);
     const n = new Notification(title, opts);
     n.onclick = () => { window.focus(); go({ name: "chat", id: conv.id }); };
+  } catch (e) { console.warn(e); }
+}
+// Not a message: someone joined a group, someone accepted our invitation. The conversation, and the line.
+async function notifyAlert(conv, key, params) {
+  if (!canNotify || !client.prefs.notify || Notification.permission !== "granted" || (document.visibilityState === "visible" && !background)) return;
+  const level = notifyLevel();
+  if (level === "none" || client.isMuted(conv)) return;
+  const title = level === "discreet" ? "Echo" : convTitle(conv);
+  const body = level === "full" || level === "sender" ? t(key, params) : t("notify.newMessage");
+  const opts = { body, tag: level === "discreet" ? "echo-message" : conv.id, renotify: true, icon: "img/icon-192.png", badge: "img/badge-96.png", data: { conv: conv.id } };
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) return reg.showNotification(title, opts);
+    new Notification(title, opts);
   } catch (e) { console.warn(e); }
 }
 function notifSuggestion() {
@@ -3770,8 +3784,8 @@ function prefsCard() {
     languagePicker(),
     regionPicker(),
     clockPicker(),
-    canNotify ? toggle("p-notify", t("settings.notif"), t("settings.notifHint"), p.notify && Notification.permission === "granted",
-      async (on, el) => { if (on) { el.checked = await enableNotifications(); if (!el.checked) notices.push(t("settings.notifDenied")); } else { await client.setPrefs({ notify: false }); await disablePush(); } render(); }) : null,
+    canNotify ? toggle("p-notify", t("settings.notif"), t(inApp ? "settings.notifHintApp" : "settings.notifHint"), p.notify && Notification.permission === "granted",
+      async (on, el) => { if (on) { el.checked = await enableNotifications(); if (!el.checked) notices.push(t("settings.notifDenied")); } else { await client.setPrefs({ notify: false }); await disablePush(); } tellAppNotify(); render(); }) : null,
     canNotify && p.notify && ui.pushState ? h("p", { class: "hint" }, t(`settings.push.${ui.pushState}`)) : null,
     inApp && p.notify && ui.pushState === "noDistributor" ? h("a", { class: "button", href: "market://details?id=io.heckel.ntfy" }, t("settings.push.installNtfy")) : null,
     canNotify && p.notify ? notifyChoices() : null,
@@ -3899,7 +3913,10 @@ async function start() {
   setLang(detectLang(hint)); // until the saved preference can be read (after unlocking)
   root.replaceChildren(h("p", { class: "loading" }, t("common.loading")));
   const store = await openStore(profile);
-  if (store.locked) await unlockScreen(store);
+  if (store.locked) {
+    if (background) { window.EchoAndroid?.bgDone?.(); return; } // locked by a passcode: the generic notification stays
+    await unlockScreen(store);
+  }
   const lang = (await store.get("prefs"))?.lang;
   setLang(detectLang(lang || hint)); // the saved choice, before anything is drawn
   root.replaceChildren(h("p", { class: "loading" }, t("common.loading")));
@@ -3908,6 +3925,7 @@ async function start() {
     onRelayStatus: (s) => { relayStatus = s; document.getElementById("netbar")?.replaceWith(renderFooter()); },
     onNotice: (n) => { if (!notices.includes(n)) notices = [...notices, n].slice(-4); render(); },
     onMessage: (conv, m) => { if (conv.archived) client.setArchived(conv.id, false); notify(conv, m); },
+    onAlert: (conv, key, params) => notifyAlert(conv, key, params),
   });
   client.t = t; // notices and chat lines from the protocol client, in the interface language
   client.onBook = onBookFromLink;
@@ -3925,6 +3943,8 @@ async function start() {
   });
   wide.addEventListener("change", () => render());
   await client.init();
+  if (background) return backgroundRun();
+  tellAppNotify(); // the app decides alone while the page is not running: it gets the current choices
   syncAppTor(); // only now does the client know whether Tor mode is on
   setClock(client.prefs.clock);
   setRegion(client.prefs.region);
@@ -4031,6 +4051,14 @@ async function start() {
   takeShared();
   handoffAsked();
   resumeLive();
+}
+
+// Woken in the background: what the relays kept for us, its notifications, saved; then done. echoBgStop: the
+// app is being opened (BackgroundFetch stops this page first: never two pages on the same data).
+async function backgroundRun() {
+  window.echoBgStop = async () => { await client.queue; await client.save(); };
+  try { await client.caughtUp(15000); await client.save(); } catch (e) { console.warn(e); }
+  window.EchoAndroid?.bgDone?.();
 }
 
 // Something shared to Echo from another app's Share menu (a contact card from Contacts, or text):

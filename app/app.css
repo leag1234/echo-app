@@ -200,14 +200,27 @@ fieldset.people legend { font-weight: 600; padding: 0; float: left; width: 100%;
 
 /* --- chat ------------------------------------------------------------------------------------- */
 .view-chat, .view-pending { max-height: 100dvh; padding-bottom: 0; }
-.chat-bar { padding-bottom: var(--space-2); }
-.title-button { flex: 1; min-width: 0; background: none; color: var(--text); padding: 0 var(--space-2) 0 0; justify-content: flex-start; text-align: left; gap: var(--space-3); font-weight: 400; border-radius: var(--radius-m); }
+.chat-bar { padding-bottom: var(--space-2); flex-wrap: nowrap; }
+.chat-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto; column-gap: var(--space-3); align-items: center; min-width: 0; flex: 1; }
+.chat-avatar { grid-row: 1 / span 2; }
+.chat-name { grid-column: 2; grid-row: 1; display: flex; align-items: center; min-width: 0; }
+.chat-calls { grid-column: 3; grid-row: 1; display: flex; }
+.chat-calls .icon-btn { height: 2.25rem; min-height: 0; } /* as wide as ever (an easy target), less tall: the bar stays compact */
+.chat-calls:empty { display: none; }
+.chat-head > .mode-line { grid-column: 2 / span 2; grid-row: 2; }
+.title-button { flex: 1; min-width: 0; min-height: 0; background: none; color: var(--text); padding: 0 var(--space-2) 0 0; justify-content: flex-start; text-align: left; gap: var(--space-3); font-weight: 400; border-radius: var(--radius-m); }
 .tb-text { display: flex; flex-direction: column; min-width: 0; }
 .title-button.static { display: flex; align-items: center; } /* a waiting invitation: not a button, same layout */
 .title-button.static .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title-button .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title-button .sub { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; }
 .sub-link { color: var(--primary); font-weight: 600; margin-left: 0.2em; }
+.mode-line { display: flex; align-items: center; min-height: 0; min-width: 0; padding: 0; gap: var(--space-1); font-size: var(--fs-label); color: var(--text-muted); text-align: left; overflow: hidden; white-space: nowrap; }
+button.mode-line { border: none; background: none; color: var(--text-muted); }
+.mode-line > span { overflow: hidden; text-overflow: ellipsis; }
+.mode-line .i { width: 1rem; height: 1rem; flex: none; }
+.chat-name .shield { display: inline-flex; align-items: center; flex: none; color: var(--primary); }
+.chat-name .shield .i { width: 1rem; height: 1rem; }
 .messages { list-style: none; margin: 0 calc(-1 * var(--gutter)); padding: var(--space-2) var(--gutter); flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px; min-height: 40vh; overscroll-behavior: contain; }
 .msg { display: flex; flex-direction: column; max-width: 78%; min-width: 0; }
 .msg > .bubble { max-width: 100%; }
@@ -603,10 +616,7 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 .about-icon { width: 2.5rem; height: 2.5rem; flex: none; border-radius: 50%; background: var(--primary-soft); color: var(--on-primary-soft); display: grid; place-items: center; }
 .about-icon .i { width: 1.25rem; height: 1.25rem; }
 
-/* privacy mode badge (chat header) and the strict composer */
-.mode-badge { flex: none; min-height: 2.25rem; padding: 0 var(--space-3) 0 var(--space-2); gap: var(--space-1); font-size: var(--fs-label); font-weight: 600; background: var(--surface-2); color: var(--text); }
-.mode-badge .i { width: 1rem; height: 1rem; }
-.mode-badge.strict { background: var(--primary); color: var(--on-primary); }
+/* privacy mode line (chat header) and the strict composer */
 .mode-dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--accent); }
 .composer-wrap.strict .composer .field { box-shadow: inset 0 0 0 2px var(--primary); }
 .sheet .card { background: none; padding: 0; margin: 0; }
