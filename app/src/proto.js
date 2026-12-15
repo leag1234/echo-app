@@ -3122,7 +3122,7 @@ export class Client {
         throw e;
       }
     });
-    await r?.done; // resolves once the relays answered (the queue itself does not wait for them)
+    await r?.done; // resolves once a relay took it, or all answered (the queue itself does not wait for them)
   }
 
   // --- reactions, replies, receipts ----------------------------------------------------------
@@ -3334,7 +3334,9 @@ export class Client {
     await this.save();
     // Not awaited: the queue must not wait for the slowest relay (up to 8 s) before the next message.
     // Each relay still receives the events in the order they were made (one connection per relay).
-    return { acks: this.pool.publish(evt) }; // (an object: awaiting this method must not wait for the relays)
+    // acks: settled by the first relay that takes it (or once all have refused or stayed silent), so that a
+    // relay that is down does not leave a post on "Sending…". An object: awaiting this method waits for none.
+    return { acks: this.pool.publishAny(evt) };
   }
 
   async _sendText(conv, text, existing = null) {
@@ -3360,10 +3362,10 @@ export class Client {
     this.seen.add(evt.id);
     await this.save();
     // Published without holding the queue: the next message must not wait for the slowest relay (up
-    // to 8 s). The ratchet is already saved; each relay still gets the events in order.
-    const done = this.pool.publish(evt).then((acks) => this.enqueue(async () => {
-      local.acks = acks.filter((a) => a.ok).length;
-      local.status = local.acks > 0 ? "sent" : "failed";
+    // to 8 s). The ratchet is already saved; each relay still gets the events in order. Sent as soon as
+    // one relay has it: a relay that is down delays neither the tick nor the other side's wake-up.
+    const done = this.pool.publishAny(evt).then((acks) => this.enqueue(async () => {
+      local.status = acks.some((a) => a.ok) ? "sent" : "failed";
       local.sentMs = Date.now() - m.ts;
       await this.save();
       if (local.status === "sent" && !strict) this.wakeOthers(conv);
