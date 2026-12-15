@@ -83,6 +83,7 @@ const PQ_MAX_ADDS_PER_COMMIT = 4;
 // Six independent relays (tested December 8, 2026: stored events read back by tag, 110 KB events,
 // ephemeral events delivered live, no account). With several, a relay that is down, or that blocks one
 // network (rate limits), does not stop anyone: a message is out as soon as one relay has it.
+const SUB_FILTERS = 20; // filters per subscription (REQ), the most some relays accept
 const FIRST_RELAYS = ["wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom"];
 const ADDED_RELAYS = ["wss://relay.snort.social", "wss://relay.nostr.net", "wss://nostr.girino.org"];
 export const DEFAULT_RELAYS = [...FIRST_RELAYS, ...ADDED_RELAYS];
@@ -718,7 +719,7 @@ export class Client {
     this.pool = new Pool([...relays], {
       onEvent: (evt) => this.enqueue(() => this.onEvent(evt)),
       onStatus: (s) => this.onRelayStatus?.(s),
-      onEose: (sub, url) => { if (sub === "oc") (this.eose ||= new Set()).add(url); },
+      onEose: (sub, url) => { if (/^oc\d*$/.test(sub)) { const m = (this.eose ||= new Map()); if (!m.has(url)) m.set(url, new Set()); m.get(url).add(sub); } },
     });
     // Nothing goes out for a conversation of the other network (see onNet): a relay must never see the
     // same connection use a conversation started in Tor mode and one started outside it.
@@ -1099,8 +1100,7 @@ export class Client {
     conv.rekeys = [];
     conv.keysRefreshed = Date.now();
     await this.applyState(conv, next, state);
-    const buffered = conv.buffer || [];
-    conv.buffer = [];
+    const buffered = this.takeBuffer(conv);
     for (const c of buffered) await this.onGroupMessage(conv, c); // the ones of the epoch we missed stay unreadable
     console.info("rejoin: back in the group", conv.id);
     await this.resubscribe();
@@ -1134,8 +1134,7 @@ export class Client {
     conv.rekeys = [];
     conv.keysRefreshed = Date.now();
     await this.applyState(conv, next, state);
-    const buffered = conv.buffer || [];
-    conv.buffer = [];
+    const buffered = this.takeBuffer(conv);
     for (const c of buffered) await this.onGroupMessage(conv, c);
   }
 
@@ -1542,7 +1541,7 @@ export class Client {
     const open = () => this.pool.relays.filter((r) => r.state === "open").map((r) => r.url);
     while (Date.now() - t0 < timeoutMs) {
       const o = open();
-      if (Date.now() - t0 > 2000 && o.length && o.every((u) => this.eose?.has(u))) break;
+      if (Date.now() - t0 > 2000 && o.length && o.every((u) => (this.subIds || []).every((id) => this.eose?.get(u)?.has(id)))) break;
       await new Promise((r) => setTimeout(r, 250));
     }
     await new Promise((r) => setTimeout(r, 1500)); // events that came with the last EOSE
@@ -1981,8 +1980,17 @@ export class Client {
     for (const tag of this.peeks.keys())
       filters.push({ kinds: [KIND], "#h": [tag], since: Math.floor(Date.now() / 1000) - 30 * 86400 });
     this.subscribedTags = new Set(filters.flatMap((f) => f["#h"]));
-    this.eose = new Set(); // the relays that have sent everything they stored for this subscription
-    if (filters.length) this.pool.subscribe("oc", filters);
+    // By 20 filters at most per subscription: some relays refuse more (relay.snort.social: "too many
+    // filters (max 20)"), which left a device with many conversations without that relay at all.
+    this.eose = new Map(); // relay → the subscriptions for which it sent everything it stored
+    const ids = [];
+    for (let i = 0; i < filters.length; i += SUB_FILTERS) {
+      const id = i ? `oc${i / SUB_FILTERS}` : "oc";
+      ids.push(id);
+      this.pool.subscribe(id, filters.slice(i, i + SUB_FILTERS));
+    }
+    for (const id of [...this.pool.subs.keys()]) if (/^oc\d*$/.test(id) && !ids.includes(id)) this.pool.unsubscribe(id);
+    this.subIds = ids;
   }
 
   // --- Alice: create an invitation, optionally with a first message, optionally into a group -----
@@ -2908,9 +2916,12 @@ export class Client {
     if (gid && hex(gid) !== hex(state.groupContext.groupId)) return;
     const epoch = msg.privateMessage?.epoch ?? msg.publicMessage?.content?.epoch;
     if (epoch != null && epoch > state.groupContext.epoch) {
-      // From a later epoch: the commit that leads there has not arrived yet (relays do not preserve order).
-      // Bounded, and only for the next few epochs, so junk cannot evict real messages.
-      if (epoch <= state.groupContext.epoch + 3n) { this.bufferMessage(conv, content); this.checkBehind(conv); }
+      // From a later epoch: the commit that leads there has not arrived yet. Relays send what they stored
+      // newest first, so a device that was closed while the group changed several times gets the latest
+      // epochs before the commits that lead there: every one is kept (bounded, see bufferMessage), never
+      // dropped, since it is marked as seen and would not come again.
+      this.bufferMessage(conv, content, epoch);
+      this.checkBehind(conv);
       return;
     }
     let res;
@@ -2923,7 +2934,7 @@ export class Client {
       // A commit of the current epoch can arrive before the Update proposal it references:
       // keep it and retry after the next message of this conversation is processed.
       if (msg.privateMessage?.contentType === contentTypes.commit && epoch === state.groupContext.epoch) {
-        this.bufferMessage(conv, content);
+        this.bufferMessage(conv, content, epoch);
         return;
       }
       // Otherwise typically: sent before we joined the group, or an epoch older than the keys we keep.
@@ -3006,20 +3017,32 @@ export class Client {
         else conv.messages.push(this.sysMsg("system.adminChanged", { name: to?.name || "?" }));
         if (conv.role === "creator" && !this.isAdmin(conv)) conv.role = "member";
       }
-      const buffered = conv.buffer || [];
-      conv.buffer = [];
+      const buffered = this.takeBuffer(conv);
       for (const c of buffered) await this.onGroupMessage(conv, c);
       await this.afterEpochChange(conv);
     }
   }
 
-  bufferMessage(conv, content) {
+  // Messages waiting for the commit that makes them readable, in epoch order (bufferEp: their epochs).
+  // Bounded (200 messages, 2 MB): when full, the furthest epochs go first, so messages with a made-up
+  // epoch far ahead (junk a relay could send) cannot push out the ones the next commits make readable.
+  bufferMessage(conv, content, epoch) {
     if (conv.buffer?.includes(content)) return;
-    const buf = [...(conv.buffer || []), content];
-    let total = 0;
+    const eps = conv.bufferEp?.length === conv.buffer?.length ? conv.bufferEp : (conv.buffer || []).map(() => 0);
+    const items = (conv.buffer || []).map((c, i) => ({ c, e: eps[i] }));
+    items.push({ c: content, e: Number(epoch ?? 0) });
+    items.sort((a, b) => a.e - b.e); // stable: same epoch, arrival order
     const kept = [];
-    for (let i = buf.length - 1; i >= 0 && kept.length < 200; i--) { total += buf[i].length; if (total > 2e6) break; kept.unshift(buf[i]); }
-    conv.buffer = kept;
+    let total = 0;
+    for (const it of items) { if (kept.length >= 200 || total + it.c.length > 2e6) break; total += it.c.length; kept.push(it); }
+    conv.buffer = kept.map((x) => x.c);
+    conv.bufferEp = kept.map((x) => x.e);
+  }
+  takeBuffer(conv) {
+    const b = conv.buffer || [];
+    conv.buffer = [];
+    conv.bufferEp = [];
+    return b;
   }
 
   // --- sending --------------------------------------------------------------------------------
