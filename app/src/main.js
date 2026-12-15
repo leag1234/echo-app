@@ -3697,6 +3697,7 @@ function versionCard() {
     h("p", { class: "section-title" }, t("update.title")),
     h("p", { class: "hint" }, t("update.current", { v: u.info.currentName || "?" })),
     note ? h("p", {}, note) : null,
+    u.info.latest ? h("p", { class: "hint" }, t("update.willClose")) : null,
     u.info.latest
       ? h("button", { class: "primary", disabled: u.state === "busy", onclick: installUpdate }, u.state === "busy" ? t("update.downloading") : t("update.install"))
       : h("button", { onclick: async (e) => { e.target.disabled = true; e.target.textContent = t("update.checking"); update = { info: signedInfo(await window.EchoUpdate.check()), state: "idle", checked: true }; render(); } }, t("update.check")));
@@ -3707,7 +3708,7 @@ function updateBanner() {
   return h("section", { class: "tip" },
     h("span", { class: "tip-icon" }, icon("rotate-ccw")),
     h("span", { class: "tip-text" }, h("span", { class: "t-title-s" }, t("update.available")),
-      h("span", { class: "t-body-s" }, u.state === "allow" ? t("update.allow") : u.state === "failed" ? t("update.failed", { error: u.error || "" }) : t("update.version", { v: u.info.latest.versionName }))),
+      h("span", { class: "t-body-s" }, u.state === "allow" ? t("update.allow") : u.state === "failed" ? t("update.failed", { error: u.error || "" }) : `${t("update.version", { v: u.info.latest.versionName })}. ${t("update.willClose")}`)),
     h("div", { class: "actions" },
       h("button", { class: "primary", disabled: u.state === "busy", onclick: installUpdate }, u.state === "busy" ? t("update.downloading") : t("update.install"))));
 }

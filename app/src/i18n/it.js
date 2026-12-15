@@ -977,6 +977,7 @@ export default {
   "update.available": "È disponibile una nuova versione di Echo",
   "update.version": "Versione {v}",
   "update.install": "Aggiorna",
+  "update.willClose": "Echo si chiude per qualche secondo durante l'aggiornamento.",
   "update.downloading": "Download in corso…",
   "update.allow": "Consenti a Echo di installare aggiornamenti nelle impostazioni appena aperte, poi tocca di nuovo “Aggiorna”.",
   "update.failed": "Impossibile aggiornare ({error}).",

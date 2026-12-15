@@ -976,6 +976,7 @@ export default {
   "update.available": "Echo 有新版本可用",
   "update.version": "版本 {v}",
   "update.install": "更新",
+  "update.willClose": "更新时 Echo 会关闭几秒钟。",
   "update.downloading": "正在下载…",
   "update.allow": "请在刚打开的设置中允许 Echo 安装更新，然后再次点按“更新”。",
   "update.failed": "无法完成更新（{error}）。",

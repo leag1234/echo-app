@@ -977,6 +977,7 @@ export default {
   "update.available": "Er is een nieuwe versie van Echo",
   "update.version": "Versie {v}",
   "update.install": "Bijwerken",
+  "update.willClose": "Echo sluit een paar seconden tijdens het bijwerken.",
   "update.downloading": "Downloaden…",
   "update.allow": "Sta Echo toe updates te installeren in de instellingen die net zijn geopend en tik dan opnieuw op ‘Bijwerken’.",
   "update.failed": "De update is niet gelukt ({error}).",
