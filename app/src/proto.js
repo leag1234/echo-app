@@ -30,6 +30,7 @@ import { sha256 as sha256sync } from "@noble/hashes/sha2.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { Pool, signEvent, KIND, EPH_KIND } from "./nostr.js";
+import { POST_KINDS, cleanPostPayload, cleanArchivedPosts, postMethods } from "./posts.js";
 import { encryptAndUpload, downloadAndDecrypt, BLOSSOM_SERVERS, MAX_FILE_BYTES } from "./media.js";
 import { cleanPushTarget, sendWake } from "./push.js";
 
@@ -125,7 +126,7 @@ const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, "0")).join("")
 const unhexBytes = (s) => Uint8Array.from(s.match(/../g) || [], (b) => parseInt(b, 16));
 const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
 const sha256 = async (u8) => new Uint8Array(await crypto.subtle.digest("SHA-256", u8));
-const newId = () => hex(rand(8));
+export const newId = () => hex(rand(8));
 
 async function hkdf(secret, label, len = 32) {
   const k = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveBits"]);
@@ -208,11 +209,11 @@ async function linkCode(key) {
 
 // --- validation of everything that comes from peers (links, sealed rendezvous, MLS payloads) ------
 // Peers and relays are untrusted: wrong types must never reach the state or the screen.
-const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
+export const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
 // Names (people, devices, groups, files): no control characters, no invisible direction marks (a file
 // "invoice\u202Efdp.exe" would show as "invoiceexe.pdf"), no line breaks to fake a line of the app.
 const INVISIBLE = /[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g;
-const nameStr = (v, max) => { const x = str(v, max * 2)?.replace(INVISIBLE, "").trim().slice(0, max); return x || null; };
+export const nameStr = (v, max) => { const x = str(v, max * 2)?.replace(INVISIBLE, "").trim().slice(0, max); return x || null; };
 const DEFAULT_HOSTS = DEFAULT_RELAYS.map(hostOf);
 const ONION_HOSTS = ONION_RELAYS.map(hostOf);
 // Order = bits of the one-byte relay mask in links: append only (8 at most). The relays added later come
@@ -229,7 +230,7 @@ export function validateInvite(inv) {
 }
 const MIMES = ["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "video/webm", "video/quicktime",
   "audio/mpeg", "audio/ogg", "audio/mp4", "audio/webm", "audio/aac", "application/pdf", "text/plain"];
-function cleanFile(f) {
+export function cleanFile(f) {
   if (!f || typeof f !== "object" || !/^[0-9a-f]{64}$/.test(f.x) || typeof f.k !== "string" || typeof f.iv !== "string") return null;
   const num = (v, max) => (Number.isFinite(v) ? Math.max(0, Math.min(Math.floor(v), max)) : undefined);
   return {
@@ -282,7 +283,7 @@ function setVotes(poll, who, choices) {
   poll.votes = votes;
 }
 // Reference to a message: its sender's leaf key (16 hex) and the id the sender gave it.
-const cleanRef = (r) => (r && typeof r === "object" && /^[0-9a-f]{16}$/.test(r.k) && /^[0-9a-f]{1,32}$/.test(r.i) ? { k: r.k, i: r.i } : null);
+export const cleanRef = (r) => (r && typeof r === "object" && /^[0-9a-f]{16}$/.test(r.k) && /^[0-9a-f]{1,32}$/.test(r.i) ? { k: r.k, i: r.i } : null);
 export const REACTIONS = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
 // Buttons under a message: [label, data] pairs, drawn by the app (never code from the sender).
 const cleanButtons = (bs) => (Array.isArray(bs)
@@ -519,6 +520,7 @@ function cleanPayloadOf(m, now) {
     const to = Array.isArray(m.to) ? m.to.slice(0, 200).map(cleanRef).filter(Boolean) : [];
     return to.length && (m.s === "d" || m.s === "r") ? { id: m.id, ts, t: m.t, s: m.s, to } : null;
   }
+  if (POST_KINDS.includes(m.t)) return cleanPostPayload(m, ts);
   if (m.t) return null; // a kind this version does not know
   const text = str(m.text, 10000);
   return text == null ? null : { id: m.id, ts, text, re: cleanRef(m.re) || undefined, mn: cleanMentions(m.mn), fw: m.fw === true || undefined };
@@ -592,6 +594,7 @@ function leafName(leaf) {
 // Names are chosen by each person, so duplicates get a key suffix.
 // Context of a private invitation's seal: the group, the sender's leaf and the recipient's (signature keys,
 // 16 hex): a sealed box cannot be replayed from another member or for another device.
+const sealInfo = (label, gid, from, to) => te.encode(`oc/v1/${label}|${gid}|${from}|${to}`);
 const dmInfo = (gid, from, to) => te.encode(`oc/v1/dm-invite|${gid}|${from}|${to}`);
 function memberList(state) {
   const leaves = [];
@@ -717,7 +720,7 @@ export class Client {
       : this.tor ? new Set([...ONION_RELAYS, ...DEFAULT_RELAYS, ...known])
       : new Set([...DEFAULT_RELAYS, ...known].filter((u) => !u.endsWith(".onion")));
     this.pool = new Pool([...relays], {
-      onEvent: (evt) => this.enqueue(() => this.onEvent(evt)),
+      onEvent: (evt, from) => this.receive(evt, from),
       onStatus: (s) => this.onRelayStatus?.(s),
       onEose: (sub, url) => { if (/^oc\d*$/.test(sub)) { const m = (this.eose ||= new Map()); if (!m.has(url)) m.set(url, new Set()); m.get(url).add(sub); } },
     });
@@ -1356,6 +1359,7 @@ export class Client {
         peerName: conv.peerName, label: conv.label, contact: conv.contact, relays: conv.relays, net: this.netOf(conv), role: conv.role, verified: conv.verified, code: conv.code,
         certs: conv.adminCerts?.length ? conv.adminCerts : undefined,
         messages: conv.messages.map(({ evt, ...m }) => m),
+        posts: conv.posts?.length ? conv.posts.map(({ src, reports, reported, status, ...p }) => p) : undefined,
         kp: b64(encode(keyPackageEncoder, kp.publicPackage)), priv: b64(encode(privateKeyPackageEncoder, kp.privatePackage)),
       });
       link.shared.push(conv.id);
@@ -1468,7 +1472,7 @@ export class Client {
       link.pending.push({
         groupId: e.groupId, creator: e.creator, kind: e.kind, name: nameStr(e.name, 60), nameV: Number.isFinite(e.nameV) && e.nameV > 0 ? e.nameV : undefined, tag: e.tag, pic: e.kind === "group" ? cleanGroupPic(e.pic) : null, peerName: nameStr(e.peerName, 40), label: nameStr(e.label, 60),
         contact: null, relays: hosts(e.relays).length ? hosts(e.relays) : this.relaysNow(), net: e.net === "tor" || e.net === "clear" ? e.net : undefined, role: e.role === "creator" ? "member" : str(e.role, 10),
-        verified: e.verified === true, code: str(e.code, 40), messages, kp: e.kp, priv: e.priv, at: Date.now(), certs: cleanCerts(e.certs),
+        verified: e.verified === true, code: str(e.code, 40), messages, posts: e.kind === "group" ? cleanArchivedPosts(e.posts) : [], kp: e.kp, priv: e.priv, at: Date.now(), certs: cleanCerts(e.certs),
       });
     }
     await this.tryLinkWelcomes(link);
@@ -1506,6 +1510,7 @@ export class Client {
       conv.viaLink = link.id;
       if (p.pic && !conv.pic) conv.pic = p.pic;
       if (p.nameV && !conv.nameV) conv.nameV = p.nameV;
+      if (p.posts?.length) conv.posts = p.posts;
       conv.messages = [...p.messages, this.sysMsg("system.historyRestored", { device: link.label })];
       if (p.verified && p.code === conv.code) conv.verified = true;
       await this.resubscribe();
@@ -1545,6 +1550,7 @@ export class Client {
       await new Promise((r) => setTimeout(r, 250));
     }
     await new Promise((r) => setTimeout(r, 1500)); // events that came with the last EOSE
+    while (this.backlog?.length && Date.now() - t0 < timeoutMs + 5000) await new Promise((r) => setTimeout(r, 100));
     await this.queue;
   }
 
@@ -2178,6 +2184,31 @@ export class Client {
     return { ...evt, content: td.decode(bytes) };
   }
 
+  // Relays send what they stored newest first, but a group is read oldest first: each change of its keys
+  // makes the older messages unreadable after a few more (only the last 4 epochs' keys are kept). So while
+  // relays send their history (after a start, or a connection lost for a while), it is set aside, then read
+  // in the order it was sent. What is new, and what is never stored, does not wait.
+  receive(evt, { relay, sub } = {}) {
+    const asked = this.pool.relays.find((r) => r.url === relay)?.catching.get(sub);
+    if (!asked || evt.kind === EPH_KIND || evt.created_at > asked / 1000) return this.enqueue(() => this.onEvent(evt));
+    this.backlog ||= [];
+    this.backlog.push(evt);
+    if (!this.backlogTimer) { this.backlogSince = Date.now(); this.backlogTimer = setInterval(() => this.flushBacklog(), 100); }
+  }
+  // Once no relay is still sending history. Not waited for: a relay silent for 1.5 s (it may never say it
+  // is done), one that does not connect within 1.5 s; and 15 s at most in all.
+  flushBacklog(now = Date.now()) {
+    const age = now - this.backlogSince;
+    const busy = this.pool.relays.some((r) => (r.state === "open" && r.catching.size && now - Math.max(r.lastEvent, ...r.catching.values()) < 1500)
+      || (r.state === "connecting" && age < 1500));
+    if (busy && age < 15000) return;
+    clearInterval(this.backlogTimer);
+    this.backlogTimer = null;
+    const list = this.backlog.sort((a, b) => a.created_at - b.created_at);
+    this.backlog = [];
+    for (const evt of list) this.enqueue(() => this.onEvent(evt));
+  }
+
   async onEvent(evt) {
     if (this.seen.has(evt.id) || !Array.isArray(evt.tags) || typeof evt.content !== "string" || evt.content.length > 1e6) return;
     // Ours first (a tag we follow), before anything is downloaded for it.
@@ -2616,6 +2647,31 @@ export class Client {
       return rec;
     });
   }
+  // Something for one member of a group only, inside the group's traffic: a box for each of their devices,
+  // sealed to its leaf's key, tied to the group, the sender's leaf, the recipient's and the purpose.
+  async sealFor(conv, person, label, obj) {
+    const state = this.loadState(conv);
+    const { impl } = this.csOf(state);
+    const gid = hex(state.groupContext.groupId), from = hex(getOwnLeafNode(state).signaturePublicKey).slice(0, 16);
+    const plain = te.encode(JSON.stringify(obj)), out = [];
+    for (const m of memberList(state).filter((x) => x.person.slice(0, 16) === person).slice(0, 10)) {
+      const leaf = state.ratchetTree[m.index * 2].leaf;
+      const { ct, enc } = await impl.hpke.seal(await impl.hpke.importPublicKey(leaf.hpkePublicKey), plain, sealInfo(label, gid, from, m.key.slice(0, 16)), new Uint8Array());
+      out.push({ l: m.index, e: b64(enc), c: b64(ct) });
+    }
+    return out;
+  }
+  // null: not for this device, or sealed for a key it no longer has.
+  async openSealed(conv, sender, label, boxes, state) {
+    const me = conv.memberByIndex?.[conv.myIndex];
+    const box = (Array.isArray(boxes) ? boxes.slice(0, 10) : []).find((x) => x?.l === conv.myIndex && typeof x.e === "string" && x.e.length < 3000 && typeof x.c === "string" && x.c.length < 3000);
+    if (!box || !me || !sender?.key) return null;
+    try {
+      const { impl } = this.csOf(state);
+      const priv = await impl.hpke.importPrivateKey(state.privatePath.privateKeys[conv.myIndex * 2]);
+      return JSON.parse(td.decode(await impl.hpke.open(priv, unb64(box.e), unb64(box.c), sealInfo(label, hex(state.groupContext.groupId), sender.key, me.key), new Uint8Array())));
+    } catch { return null; }
+  }
   async _sendDmInvite(conv, rec) {
     const state = this.loadState(conv);
     // Tests only: seal with the keys of an older state (a recipient whose key changed meanwhile).
@@ -2968,6 +3024,7 @@ export class Client {
       if (m.x && now - m.ts > (this.strictDeliveryMs ?? 20000) + 120000) return;
       if (m.t === "dm-invite" || m.t === "dm-stale") return this.onDm(conv, sender, m, res.newState);
       if (["react", "rcpt", "edit", "del", "press", "vote", "poll-close", "paid", "pay-close", "loc-update", "strict", "gone", "push", "call", "prof", "gpic", "gname", "rejoin"].includes(m.t)) return this.onMeta(conv, sender, m);
+      if (POST_KINDS.includes(m.t)) return this.onPost(conv, sender, m, res.newState);
       // Ids are chosen by senders: de-duplicate per sender key, so nobody can shadow someone else's message.
       const uid = `${sender?.key || "?"}:${m.id}`;
       if (conv.messages.some((x) => x.uid === uid)) return;
@@ -2989,9 +3046,10 @@ export class Client {
       }
       else conv.messages.push({ ...base, text: m.text, re: m.re, ...(m.mn ? { mn: m.mn } : {}) });
       conv.messages.sort((a, b) => a.ts - b.ts);
-      if (!mine) {
+      if (sender?.key) await this.replayEarly(conv, { k: sender.key, i: m.id });
+      const added = conv.messages.find((y) => y.uid === uid);
+      if (!mine && !added.deleted) { // deleted before it got here: nothing new to read
         conv.unread = (conv.unread || 0) + 1;
-        const added = conv.messages.find((y) => y.uid === uid);
         if (conv.kind === "group" && m.mn?.includes(conv.myPerson)) { added.mentionsMe = true; conv.mentions = (conv.mentions || 0) + 1; }
         if (sender?.key) {
           added.acked = "d";
@@ -3097,6 +3155,25 @@ export class Client {
     });
   }
 
+  // Relays send what they stored newest first: for a device that was closed, the deletion, edit or reaction
+  // comes before the message (or the post) it is about. Kept, with who sent it, until that one arrives;
+  // ignoring it would leave a deleted message readable. Bounded: 300 per conversation, 30 days.
+  keepEarly(conv, sender, m, admin = false) {
+    if (!sender?.key || !m.to?.k || conv.strict?.active) return; // strict: nothing that could hold content stays
+    const now = Date.now();
+    conv.early = [...(conv.early || []).filter((x) => now - x.at < 30 * 86400000), { m, admin, at: now, s: { key: sender.key, person: sender.person, name: sender.name } }].slice(-300);
+  }
+  async replayEarly(conv, ref) {
+    const is = (x) => x.m.to.k === ref.k && x.m.to.i === ref.i;
+    const found = (conv.early || []).filter(is);
+    if (!found.length) return;
+    conv.early = conv.early.filter((x) => !is(x));
+    for (const { s, m, admin } of found.sort((a, b) => a.m.ts - b.m.ts)) {
+      if (POST_KINDS.includes(m.t)) await this.onPost(conv, s, m, this.loadState(conv), admin);
+      else this.onMeta(conv, s, m);
+    }
+  }
+
   // Reactions and receipts change existing messages: never a new message, never unread.
   onMeta(conv, sender, m) {
     const mine = sender?.person && sender.person === conv.myPerson;
@@ -3175,6 +3252,7 @@ export class Client {
       return;
     }
     const t = this.findByRef(conv, m.to);
+    if (!t && m.t !== "press") return this.keepEarly(conv, sender, m);
     if (m.t === "edit") {
       // Only the author edits (any of their devices).
       if (t && !t.deleted && this.isAuthor(conv, sender, m.to)) { t.text = m.text; t.buttons = m.buttons.length ? m.buttons : undefined; t.edited = true; }
@@ -3256,7 +3334,7 @@ export class Client {
     await this.save();
     // Not awaited: the queue must not wait for the slowest relay (up to 8 s) before the next message.
     // Each relay still receives the events in the order they were made (one connection per relay).
-    this.pool.publish(evt);
+    return { acks: this.pool.publish(evt) }; // (an object: awaiting this method must not wait for the relays)
   }
 
   async _sendText(conv, text, existing = null) {
@@ -3494,6 +3572,8 @@ export class Client {
     await this.enqueue(() => this._sendPayload(conv, { t: "file", text: caption, file: meta, ...(local.fw ? { fw: true } : {}) }, {}, local));
   }
 
+  uploadFile(bytes, info) { return encryptAndUpload(bytes, info); } // tests replace it: no file server there
+
   // "Not sent, tap to try again" on a photo, video or file whose upload failed.
   async retryFile(convId, msgId) {
     const conv = this.convs.find((c) => c.id === convId);
@@ -3555,3 +3635,5 @@ export class Client {
     if (m) { m.accepted = true; await this.save(); }
   }
 }
+
+Object.assign(Client.prototype, postMethods); // posts in groups: posts.js

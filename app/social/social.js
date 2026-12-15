@@ -1,18 +1,10 @@
-// Publications: a preview of Echo's social layer (POC). Self-contained: main.js imports this file if it is
-// there and adds a tab; deleting web/app/social/ removes everything. Nothing here leaves the device: the
-// posts are examples, and what you post stays in memory until the page is reloaded.
-//
-// What it shows (the social layer brief, as revised with Gaël):
-// - one feed, from people you follow and your groups only, newest first, no suggestions, no algorithm;
-// - post types chosen by the author, filtered by the reader;
-// - no likes and no counts: opinions in words, from people you follow only; a post they found aggressive or
-//   dubious is folded on one line, which you can open (like "show dead" on Hacker News);
-// - a cap per person per day, and an end: "You're all caught up";
-// - sharing is one gesture, but a share of a share reaches people later (1 h, then 3 h): no snowball;
-// - "why am I seeing this?", reporting, and a group admin deleting a post from the group everywhere.
+// Posts: short publications inside the groups one belongs to (docs/technical.md §5.1). This is the screen;
+// what travels is in src/posts.js. main.js imports this file if it is there and adds a tab. view() makes new
+// elements each time, like the app's other screens: render() compares them with what is shown, and keeps what
+// is being typed in the fields that have an id.
+import { POST_TYPES, POST_TAKES, FOLDING_TAKES, REPORT_REASONS, POST_MAX, REPLY_MAX, shareDelay } from "../src/posts.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
-// Lucide icons (ISC licence, like icons/sprite.svg) that the app's sprite does not have.
 const PATHS = {
   newspaper: ["M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2", "M18 14h-8", "M15 18h-5", "M10 6h8v4h-8V6Z"],
   sparkles: ["M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"],
@@ -29,6 +21,9 @@ const PATHS = {
   check: ["M20 6 9 17l-5-5"],
   pen: ["M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7", "M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"],
 };
+const TYPE_EMOJI = { news: "📰", opinion: "💬", humour: "😄", photo: "📷", question: "❓", good: "🎉", help: "🤝" };
+const TAKE_EMOJI = { insightful: "💡", funny: "😄", touching: "💛", useful: "🧰", aggressive: "😠", dubious: "🤨" };
+
 function ic(name, cls = "") {
   const svg = document.createElementNS(SVGNS, "svg");
   svg.setAttribute("class", `i so-i${cls ? ` ${cls}` : ""}`);
@@ -42,306 +37,317 @@ function ic(name, cls = "") {
   return svg;
 }
 
-// --- words (English and French for the preview) ------------------------------------------------------
-const WORDS = {
-  en: {
-    tab: "Posts", title: "Posts", sub: "From people you follow and your groups. Newest first, nothing else.",
-    preview: "Preview: these posts are examples and nothing leaves this device.",
-    whatsNew: "What's new, {name}?", post: "Post", cancel: "Cancel", to: "To", followers: "My followers",
-    typeQ: "What kind of post?", placeholder: "Write something…",
-    caught: "You're all caught up", caughtSub: "That's every post since yesterday from the people you follow. Nothing more to scroll: see you tomorrow.",
-    folded: "Folded: {word} for {who}", show: "Show", hide: "Fold again",
-    more: "{name} posted {n} more times today", seeAll: "See them",
-    opinion: "Your take", yourTake: "You: {word}", by: "{word} for {who}",
-    share: "Share", shared: "You shared it", reply: "Reply", why: "Why am I seeing this?",
-    whyFollow: "You follow {name}.", whyGroup: "You are a member of {group}.", whyShare: "{name}, whom you follow, shared it.",
-    whyNo: "Echo never picks posts for you: no algorithm, no suggestions, no counts.",
-    sharedBy: "Shared by {name}", inGroup: "in {group}",
-    shareTitle: "Share with your followers", shareNow: "They will see it right away.",
-    shareLater: "This is already a share: your followers will see it in {delay}. Sharing stays easy, snowballs do not.",
-    shareGo: "Share", sharedToast: "Shared. Your followers see it {when}.", now: "now", inDelay: "in {delay}",
-    report: "Report", reportTitle: "Report this post", reportSub: "Your report goes to the admins of {group}. They can delete it for everyone.",
-    reportSubFollow: "Your report goes to the author's contacts who moderate, and you stop seeing it.",
-    reasons: ["Sexual content involving minors", "Selling sex", "Weapons trafficking", "Money laundering, fraud, corruption", "Harassment or threats", "Spam or scam", "Something else"],
-    reported: "Thank you. The post is hidden for you and the report was sent.",
-    adminDelete: "Delete for the whole group", deleted: "Deleted from {group} on every device.", deletedLine: "Deleted by an admin of {group}",
-    filters: "My filters", filterTypes: "Show these kinds of posts", showFolded: "Show folded posts open",
-    cap: "At most 2 posts per person per day", done: "Done",
-    hour: "1 h", hours: "{n} h",
-    min: "{n} min", h: "{n} h", d: "{n} d", justNow: "now",
-  },
-  fr: {
-    tab: "Publications", title: "Publications", sub: "Des gens que vous suivez et de vos groupes. Du plus récent au plus ancien, rien d'autre.",
-    preview: "Aperçu : ces publications sont des exemples, rien ne quitte cet appareil.",
-    whatsNew: "Quoi de neuf, {name} ?", post: "Publier", cancel: "Annuler", to: "Pour", followers: "Mes abonnés",
-    typeQ: "Quel genre de publication ?", placeholder: "Écrivez quelque chose…",
-    caught: "Vous êtes à jour", caughtSub: "C'est tout ce qu'ont publié les gens que vous suivez depuis hier. Rien de plus à faire défiler : à demain.",
-    folded: "Repliée : {word} pour {who}", show: "Afficher", hide: "Replier",
-    more: "{name} a publié {n} autres fois aujourd'hui", seeAll: "Voir",
-    opinion: "Votre avis", yourTake: "Vous : {word}", by: "{word} pour {who}",
-    share: "Partager", shared: "Partagé", reply: "Répondre", why: "Pourquoi je vois ça ?",
-    whyFollow: "Vous suivez {name}.", whyGroup: "Vous êtes membre de {group}.", whyShare: "{name}, que vous suivez, l'a partagée.",
-    whyNo: "Echo ne choisit jamais pour vous : ni algorithme, ni suggestions, ni compteurs.",
-    sharedBy: "Partagé par {name}", inGroup: "dans {group}",
-    shareTitle: "Partager avec vos abonnés", shareNow: "Ils la verront tout de suite.",
-    shareLater: "C'est déjà un partage : vos abonnés la verront dans {delay}. Partager reste facile, l'effet boule de neige non.",
-    shareGo: "Partager", sharedToast: "Partagé. Vos abonnés la verront {when}.", now: "tout de suite", inDelay: "dans {delay}",
-    report: "Signaler", reportTitle: "Signaler cette publication", reportSub: "Le signalement va aux admins de {group}. Ils peuvent la supprimer pour tout le monde.",
-    reportSubFollow: "Le signalement va aux modérateurs que l'auteur a choisis, et vous ne la voyez plus.",
-    reasons: ["Contenu sexuel impliquant des mineurs", "Prostitution", "Trafic d'armes", "Blanchiment, fraude, corruption", "Harcèlement ou menaces", "Spam ou arnaque", "Autre chose"],
-    reported: "Merci. La publication est masquée pour vous et le signalement est parti.",
-    adminDelete: "Supprimer pour tout le groupe", deleted: "Supprimée de {group} sur tous les appareils.", deletedLine: "Supprimée par un admin de {group}",
-    filters: "Mes filtres", filterTypes: "Afficher ces genres de publications", showFolded: "Ouvrir les publications repliées",
-    cap: "Au plus 2 publications par personne et par jour", done: "OK",
-    hour: "1 h", hours: "{n} h",
-    min: "{n} min", h: "{n} h", d: "{n} j", justNow: "à l'instant",
-  },
-};
-const TYPES = {
-  news: { emoji: "📰", en: "News", fr: "Actualité" },
-  opinion: { emoji: "💬", en: "Opinion", fr: "Opinion" },
-  humour: { emoji: "😄", en: "Humour", fr: "Humour" },
-  photo: { emoji: "📷", en: "Photo", fr: "Photo" },
-  question: { emoji: "❓", en: "Question", fr: "Question" },
-  good: { emoji: "🎉", en: "Good news", fr: "Bonne nouvelle" },
-  help: { emoji: "🤝", en: "Helping hand", fr: "Coup de main" },
-};
-// Opinions in words, never counted. The last two fold a post (for people who follow those who chose them).
-const TAKES = {
-  insightful: { emoji: "💡", en: "insightful", fr: "instructif" },
-  funny: { emoji: "😄", en: "funny", fr: "drôle" },
-  touching: { emoji: "💛", en: "touching", fr: "touchant" },
-  useful: { emoji: "🧰", en: "useful", fr: "utile" },
-  aggressive: { emoji: "😠", en: "aggressive", fr: "agressif", folds: true },
-  dubious: { emoji: "🤨", en: "dubious", fr: "douteux", folds: true },
-};
-
-const H = 3600000, M = 60000;
-function samplePosts(fr) {
-  const now = Date.now();
-  const p = (o) => ({ id: Math.random().toString(36).slice(2), takes: {}, ...o, at: now - o.ago });
-  const T = (en, f) => (fr ? f : en);
-  return [
-    p({ who: "Léa", av: "🌻", type: "good", ago: 14 * M, text: T("The community garden got the green light! 🌱 First planting Saturday at 10, bring gloves and good humour.", "Le jardin partagé a eu le feu vert ! 🌱 Première plantation samedi à 10 h, venez avec des gants et de la bonne humeur."), art: { hue: "sage", big: "🌱🌻🥕", cap: T("Rue des Lilas, Saturday 10:00", "Rue des Lilas, samedi 10 h") }, takes: { touching: ["Marc", "Sofia"] } }),
-    p({ who: "Marc", av: "🎸", type: "opinion", ago: 52 * M, text: T("Hot take: the best way to learn an instrument is to play badly in front of friends. Every week. No exceptions.", "Avis tranché : la meilleure façon d'apprendre un instrument, c'est de jouer mal devant des amis. Toutes les semaines. Sans exception."), takes: { insightful: ["Léa"], funny: ["Tom"] } }),
-    p({ who: "Club vélo", av: "🚲", group: "Club vélo", type: "news", ago: 1.6 * H, text: T("Sunday's ride moves to 9:00 because of the heat. Route unchanged: 42 km, two stops, one bakery.", "La sortie de dimanche passe à 9 h à cause de la chaleur. Parcours inchangé : 42 km, deux pauses, une boulangerie."), author: "Nadia", authorAv: "🐝", link: { title: T("Route: Lakes loop (42 km)", "Parcours : boucle des lacs (42 km)"), site: "cartes.example.org" } }),
-    p({ who: "Paul", av: "🚀", type: "humour", ago: 2.1 * H, text: T("My code works and I don't know why. My code doesn't work and I don't know why. Same energy.", "Mon code marche et je ne sais pas pourquoi. Mon code ne marche pas et je ne sais pas pourquoi. Même énergie."), takes: { funny: ["Marc", "Léa", "Tom"] } }),
-    p({ who: "Sofia", av: "🦉", type: "photo", ago: 2.8 * H, text: T("Sunrise from the ridge this morning. Worth the 5:30 alarm.", "Lever de soleil depuis la crête ce matin. Ça valait le réveil à 5 h 30."), art: { hue: "dawn", big: "🏔️☀️", cap: T("Col de la Croix, 6:42", "Col de la Croix, 6 h 42") }, sharedBy: "Léa", takes: { touching: ["Léa"] } }),
-    p({ who: "Kevin", av: "😤", type: "opinion", ago: 3.2 * H, text: T("Anyone who disagrees with me on this is an idiot, period.", "Ceux qui ne sont pas d'accord avec moi là-dessus sont des idiots, point."), sharedBy: "Tom", takes: { aggressive: ["Marc", "Sofia"] } }),
-    p({ who: "Paul", av: "🚀", type: "humour", ago: 3.6 * H, text: T("Day 3 of saying I'll go to bed early.", "Jour 3 où je dis que je vais me coucher tôt.") }),
-    p({ who: "Voisins du 12", av: "🏠", group: "Voisins du 12", admin: true, type: "help", ago: 4.1 * H, text: T("Who can lend a ladder this weekend? I'll return it with a cake. 🍰", "Quelqu'un peut prêter une échelle ce week-end ? Je la rends avec un gâteau. 🍰"), author: "Tom", authorAv: "🐻", takes: { useful: ["Léa"] } }),
-    p({ who: "Paul", av: "🚀", type: "photo", ago: 4.9 * H, text: T("The cat has claimed the keyboard. Productivity: 0.", "Le chat a pris le clavier. Productivité : 0."), art: { hue: "sea", big: "🐈⌨️", cap: "" } }),
-    p({ who: "Paul", av: "🚀", type: "question", ago: 5.5 * H, text: T("Best pizza in town? Asking for a friend (me).", "Meilleure pizza de la ville ? C'est pour un ami (moi).") }),
-    p({ who: "Paul", av: "🚀", type: "humour", ago: 6.2 * H, text: T("Coffee number four. Still not awake.", "Quatrième café. Toujours pas réveillé.") }),
-    p({ who: "Nadia", av: "🐝", type: "question", ago: 7.4 * H, text: T("Does anyone know a good repair shop for an old film camera? It's my grandfather's Pentax.", "Quelqu'un connaît un bon réparateur d'appareil argentique ? C'est le Pentax de mon grand-père."), takes: { touching: ["Sofia"] } }),
-    p({ who: "Info Express", av: "📢", type: "news", ago: 9 * H, text: T("SHOCKING: scientists HATE this one trick! Doctors are speechless!!!", "INCROYABLE : les scientifiques DÉTESTENT cette astuce ! Les médecins sont sans voix !!!"), sharedBy: "Paul", takes: { dubious: ["Léa", "Nadia", "Marc"] } }),
-    p({ who: "Tom", av: "🐻", type: "news", ago: 11 * H, text: T("The library opens late on Thursdays from next month (until 21:00). Finally.", "La médiathèque ouvre en nocturne le jeudi à partir du mois prochain (jusqu'à 21 h). Enfin."), takes: { useful: ["Nadia", "Léa"] } }),
-  ];
-}
-
 export function mount(ctx) {
-  const { h, avatar } = ctx;
-  const lang = () => (String(ctx.lang?.() || navigator.language || "en").startsWith("fr") ? "fr" : "en");
-  const w = (k, vars = {}) => String(WORDS[lang()][k] ?? WORDS.en[k]).replace(/\{(\w+)\}/g, (_, x) => vars[x] ?? "");
-  const typeName = (t) => TYPES[t][lang()];
-  const takeName = (t) => TAKES[t][lang()];
-  const people = (list) => {
-    const and = lang() === "fr" ? " et " : " and ";
-    return list.length <= 2 ? list.join(and) : `${list.slice(0, -1).join(", ")}${and}${list.at(-1)}`;
-  };
-  const ago = (ts) => {
-    const d = Date.now() - ts;
-    if (d < M) return w("justNow");
-    if (d < H) return w("min", { n: Math.round(d / M) });
-    if (d < 24 * H) return w("h", { n: Math.round(d / H) });
-    return w("d", { n: Math.round(d / (24 * H)) });
+  const { h, avatar, t } = ctx;
+  const client = () => ctx.client();
+  const st = {
+    composing: false, draftType: "news", draftTo: null, shareable: false, prepared: null, photoUrl: null, sending: false, error: null,
+    openFolded: false, cap: true, unfolded: new Set(), uncapped: new Set(), allReplies: new Set(),
+    sheet: null, sheetShown: null, toast: null, takeFor: null, replyFor: null,
   };
 
-  // Load the module's stylesheet once.
   if (!document.querySelector("link[data-social]")) {
     document.head.append(h("link", { rel: "stylesheet", href: new URL("./social.css", import.meta.url).href, "data-social": "1" }));
   }
-
-  let posts = null, postsLang = null;
-  const st = { composing: false, draftType: "opinion", draftTo: "followers", hiddenTypes: new Set(), openFolded: false, cap: true, unfolded: new Set(), uncapped: new Set(), sheet: null, toast: null, takeFor: null };
-  const screen = h("div", { class: "so-screen" });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && st.sheet) { st.sheet = null; ctx.render(); }
+  });
 
   const toast = (text) => {
     st.toast = text;
-    refresh();
+    ctx.render();
     clearTimeout(toast.t);
-    toast.t = setTimeout(() => { st.toast = null; refresh(); }, 3200);
+    toast.t = setTimeout(() => { st.toast = null; ctx.render(); }, 3200);
   };
+  const person = (conv, key) => conv?.people?.find((p) => p.person === key) || null;
+  const avatarOf = (conv, post) => {
+    const p = person(conv, post.by);
+    return avatar(post.name, p?.pic || p?.avatar, { small: true });
+  };
+  const people = (names) => ctx.list([...new Set(names)]);
+  const delayText = (ms) => t("posts.hours", { n: Math.round(ms / 3600000) });
+  const dropPhoto = () => { if (st.photoUrl) URL.revokeObjectURL(st.photoUrl); st.prepared = null; st.photoUrl = null; };
+  const closeComposer = () => { dropPhoto(); st.composing = false; st.error = null; st.draftType = "news"; st.shareable = false; };
+  const hiddenTypes = () => new Set(client().prefs?.postsHiddenTypes || []);
+  const muted = () => new Set(client().prefs?.postsMuted || []);
 
-  function composer() {
-    const me = ctx.me?.() || {};
-    const first = (me.name || "").split(" ")[0] || "";
+  function composer(groups) {
+    const me = ctx.me() || {};
     if (!st.composing) {
-      return h("button", { class: "so-compose-closed", onclick: () => { st.composing = true; refresh(); queueMicrotask(() => screen.querySelector("#so-text")?.focus()); } },
-        avatar(me.name || "?", me.avatar, { small: true }), h("span", {}, w("whatsNew", { name: first })), ic("pen"));
+      return h("button", { class: "so-compose-closed", type: "button", onclick: () => {
+        st.composing = true; st.error = null;
+        if (!st.draftTo || !groups.some((g) => g.id === st.draftTo)) st.draftTo = groups[0]?.id;
+        ctx.render(); queueMicrotask(() => document.getElementById("so-text")?.focus());
+      } }, avatar(me.name || "?", me.avatar, { small: true }), h("span", {}, t("posts.whatsNew", { name: (me.name || "").split(" ")[0] || "" })), ic("pen"));
     }
-    const groups = (ctx.groups?.() || []).slice(0, 4);
-    const send = () => {
-      const text = screen.querySelector("#so-text")?.value.trim();
-      if (!text) return;
-      const g = st.draftTo === "followers" ? null : st.draftTo;
-      posts.unshift({ id: Math.random().toString(36).slice(2), who: g || me.name || "Moi", av: g ? "👥" : me.avatar, group: g, author: g ? me.name : null, authorAv: me.avatar, type: st.draftType, at: Date.now(), text, takes: {}, mine: true, admin: !!g });
-      st.composing = false;
-      refresh();
+    const pickPhoto = async (file) => {
+      if (!file) return;
+      try {
+        const prepared = await ctx.prepareFile(file);
+        dropPhoto();
+        st.prepared = prepared;
+        st.photoUrl = URL.createObjectURL(new Blob([prepared.bytes], { type: prepared.mime }));
+        st.error = null;
+        if (st.draftType === "news") st.draftType = "photo";
+      } catch { st.error = t("posts.photoFailed"); }
+      ctx.render();
+    };
+    const send = async () => {
+      const text = document.getElementById("so-text")?.value.trim() || "";
+      if ((!text && !st.prepared) || st.sending) return;
+      st.sending = true; st.error = null; ctx.render();
+      try {
+        const p = await client().publishPost(st.draftTo, { type: st.draftType, text, prepared: st.prepared, shareable: st.shareable });
+        if (!p) throw new Error("not posted");
+        closeComposer();
+      } catch { st.error = st.prepared ? t("posts.photoFailed") : t("posts.failed"); }
+      st.sending = false; ctx.render();
     };
     return h("section", { class: "so-compose" },
       h("div", { class: "so-compose-top" }, avatar(me.name || "?", me.avatar, { small: true }),
-        h("textarea", { id: "so-text", rows: 3, placeholder: w("placeholder"), "aria-label": w("placeholder") })),
-      h("p", { class: "so-label" }, w("typeQ")),
-      h("div", { class: "so-chips" }, Object.keys(TYPES).map((t) => h("button", { class: `so-chip so-type-chip t-${t}${st.draftType === t ? " on" : " off"}`, type: "button", "aria-pressed": st.draftType === t ? "true" : "false", onclick: () => { st.draftType = t; refresh(); } }, `${TYPES[t].emoji} ${typeName(t)}`))),
+        h("textarea", { id: "so-text", rows: 3, maxlength: POST_MAX, placeholder: t("posts.placeholder"), "aria-label": t("posts.placeholder") })),
+      h("p", { class: "so-label" }, t("posts.typeQ")),
+      h("div", { class: "so-chips" }, POST_TYPES.map((type) =>
+        h("button", { class: `so-chip so-type-chip t-${type}${st.draftType === type ? " on" : " off"}`, type: "button", "aria-pressed": st.draftType === type ? "true" : "false",
+          onclick: () => { st.draftType = type; ctx.render(); } }, `${TYPE_EMOJI[type]} ${t(`posts.type.${type}`)}`))),
+      st.photoUrl ? h("figure", { class: "so-photo" },
+        h("img", { src: st.photoUrl, alt: t("posts.type.photo") }),
+        h("button", { class: "so-icon-btn so-photo-remove", type: "button", "aria-label": t("posts.photoRemove"), title: t("posts.photoRemove"),
+          onclick: () => { dropPhoto(); ctx.render(); } }, ic("x"))) : null,
       h("div", { class: "so-compose-foot" },
-        h("label", { class: "so-to" }, w("to"), " ",
-          h("select", { onchange: (e) => { st.draftTo = e.target.value; } },
-            h("option", { value: "followers", selected: st.draftTo === "followers" }, w("followers")),
-            groups.map((g) => h("option", { value: g, selected: st.draftTo === g }, g)))),
+        h("label", { class: "so-photo-btn" }, ctx.icon("image"), t("posts.photoAdd"),
+          h("input", { type: "file", accept: "image/*", "aria-label": t("posts.photoAdd"), onchange: (e) => pickPhoto(e.target.files?.[0]) })),
+        h("label", { class: "so-to" }, t("posts.to"), " ",
+          h("select", { id: "so-to", onchange: (e) => { st.draftTo = e.target.value; } },
+            groups.map((g) => h("option", { value: g.id, selected: st.draftTo === g.id }, g.name)))),
+        h("label", { class: "so-check" }, h("input", { id: "so-shareable", type: "checkbox", checked: st.shareable, onchange: (e) => { st.shareable = e.target.checked; } }), t("posts.shareable"))),
+      st.error ? h("p", { class: "so-error", role: "alert" }, st.error) : null,
+      h("div", { class: "so-compose-foot" },
         h("span", { class: "so-grow" }),
-        h("button", { class: "so-btn ghost", onclick: () => { st.composing = false; refresh(); } }, w("cancel")),
-        h("button", { class: "so-btn primary", onclick: send }, w("post"))));
+        h("button", { class: "so-btn ghost", type: "button", disabled: st.sending, onclick: () => { closeComposer(); ctx.render(); } }, t("posts.cancel")),
+        h("button", { class: "so-btn primary", type: "button", disabled: st.sending, onclick: send }, st.sending ? t("posts.sending") : t("posts.post"))));
   }
 
-  function takesLine(p) {
-    const entries = Object.entries(p.takes).filter(([k, who]) => who.length && !TAKES[k].folds);
-    const out = entries.map(([k, who]) => h("span", { class: "so-take-line" }, `${TAKES[k].emoji} `, w("by", { word: takeName(k), who: people(who) })));
-    if (p.myTake) out.unshift(h("span", { class: "so-take-line mine" }, `${TAKES[p.myTake].emoji} `, w("yourTake", { word: takeName(p.myTake) })));
+  // Who thinks what, in words. The harsh ones are not listed (they fold the post), except one's own.
+  function takesLine(conv, post) {
+    const mine = post.takes?.[conv.myPerson]?.e, others = new Map();
+    for (const [who, x] of Object.entries(post.takes || {})) {
+      if (who !== conv.myPerson && x.e && !FOLDING_TAKES.includes(x.e)) others.set(x.e, [...(others.get(x.e) || []), x.n]);
+    }
+    const line = (take, text, cls = "") => h("span", { class: `so-take-line${cls}` }, `${TAKE_EMOJI[take]} `, text);
+    const out = [...others].map(([take, names]) => line(take, t("posts.by", { word: t(`posts.take.${take}`), who: people(names) })));
+    if (mine) out.unshift(line(mine, t("posts.yourTake", { word: t(`posts.take.${mine}`) }), " mine"));
     return out.length ? h("div", { class: "so-takes" }, out) : null;
   }
 
-  function card(p) {
-    if (p.deleted) return h("article", { class: "so-gone" }, ic("trash"), w("deletedLine", { group: p.group }));
-    const folding = Object.entries(p.takes).find(([k, who]) => TAKES[k].folds && who.length);
-    if (folding && !st.openFolded && !st.unfolded.has(p.id)) {
-      return h("article", { class: "so-folded" },
-        h("span", { class: "so-folded-text" }, `${TAKES[folding[0]].emoji} `, w("folded", { word: takeName(folding[0]), who: people(folding[1]) })),
-        h("button", { class: "so-link", onclick: () => { st.unfolded.add(p.id); refresh(); } }, w("show")));
+  function replies(conv, post) {
+    const all = post.replies, shown = st.allReplies.has(post.id) ? all : all.slice(-3);
+    const admin = client().isGroupAdmin(conv);
+    const out = shown.map((r) => h("div", { class: "so-reply" },
+      h("span", { class: "so-reply-name" }, r.name), h("span", { class: "so-reply-time" }, ctx.ago(r.ts)),
+      h("p", { class: "so-reply-text" }, ctx.linkify(r.text)),
+      r.mine || admin ? h("button", { class: "so-reply-delete", type: "button", "aria-label": t("posts.delete"), title: t("posts.delete"),
+        onclick: () => client().deletePost(conv.id, post.id, r.id).then(() => ctx.render()) }, ic("trash")) : null));
+    if (all.length > 3 && !st.allReplies.has(post.id)) {
+      out.push(h("button", { class: "so-link", type: "button", onclick: () => { st.allReplies.add(post.id); ctx.render(); } }, t("posts.allReplies")));
     }
-    const author = p.author ? h("span", { class: "so-author-sub" }, `${p.author} · `, w("inGroup", { group: p.group })) : null;
-    return h("article", { class: `so-card t-${p.type}${p.fresh ? " fresh" : ""}` },
-      p.sharedBy ? h("p", { class: "so-shared" }, ic("repeat"), w("sharedBy", { name: p.sharedBy })) : null,
-      h("header", { class: "so-head" },
-        avatar(p.who, p.av, { small: true, group: !!p.group }),
-        h("div", { class: "so-who" },
-          h("span", { class: "so-name" }, p.who),
-          author || h("span", { class: "so-author-sub" }, ago(p.at))),
-        h("span", { class: `so-type t-${p.type}` }, `${TYPES[p.type].emoji} ${typeName(p.type)}`),
-        h("button", { class: "so-icon-btn", "aria-label": w("why"), title: w("why"), onclick: () => { st.sheet = { kind: "menu", p }; refresh(); } }, ic("dots"))),
-      h("p", { class: "so-text" }, p.text),
-      p.art ? h("figure", { class: `so-art hue-${p.art.hue}` }, h("span", { class: "so-art-big" }, p.art.big), p.art.cap ? h("figcaption", {}, p.art.cap) : null) : null,
-      p.link ? h("div", { class: "so-linkcard" }, h("span", { class: "so-link-title" }, p.link.title), h("span", { class: "so-link-site" }, p.link.site)) : null,
-      takesLine(p),
-      st.takeFor === p.id ? h("div", { class: "so-take-pick" }, Object.keys(TAKES).map((k) => h("button", { class: `so-chip${p.myTake === k ? " on" : ""}${TAKES[k].folds ? " warn" : ""}`, onclick: () => { p.myTake = p.myTake === k ? null : k; st.takeFor = null; refresh(); } }, `${TAKES[k].emoji} ${takeName(k)}`))) : null,
-      h("footer", { class: "so-actions" },
-        h("button", { class: `so-act${p.myTake ? " on" : ""}`, onclick: () => { st.takeFor = st.takeFor === p.id ? null : p.id; refresh(); } }, h("span", { class: "so-act-emoji" }, p.myTake ? TAKES[p.myTake].emoji : "💭"), w("opinion")),
-        h("button", { class: "so-act", onclick: () => toast(lang() === "fr" ? "Dans l'aperçu, la réponse n'est pas encore branchée." : "Replies are not wired up in this preview.") }, ic("chat"), w("reply")),
-        h("button", { class: `so-act${p.sharedByMe ? " on" : ""}`, onclick: () => { if (!p.sharedByMe) { st.sheet = { kind: "share", p }; refresh(); } } }, ic("repeat"), p.sharedByMe ? w("shared") : w("share"))));
+    return out.length ? h("div", { class: "so-replies" }, out) : null;
   }
 
-  function feed() {
-    if (!posts || postsLang !== lang()) { posts = [...(posts || []).filter((p) => p.mine), ...samplePosts(lang() === "fr")]; postsLang = lang(); }
-    const visible = posts.filter((p) => !p.reported && !st.hiddenTypes.has(p.type)).sort((a, b) => b.at - a.at);
-    const out = [], perDay = {};
-    for (const p of visible) {
-      const key = p.group ? `g:${p.group}` : p.who;
-      perDay[key] = (perDay[key] || 0) + 1;
-      if (st.cap && !p.mine && perDay[key] > 2 && !st.uncapped.has(key)) {
-        if (perDay[key] === 3) {
-          const rest = visible.filter((x) => (x.group ? `g:${x.group}` : x.who) === key).length - 2;
-          out.push(h("div", { class: "so-capped" }, h("span", {}, w("more", { name: p.who, n: rest })), h("button", { class: "so-link", onclick: () => { st.uncapped.add(key); refresh(); } }, w("seeAll"))));
+  function replyInput(conv, post) {
+    if (st.replyFor !== post.id) return null;
+    const send = () => {
+      const input = document.getElementById(`so-reply-${post.ref.i}`);
+      const text = input?.value.trim();
+      if (!text) return;
+      st.replyFor = null;
+      client().replyPost(conv.id, post.id, text);
+    };
+    return h("div", { class: "so-reply-input" },
+      h("input", { id: `so-reply-${post.ref.i}`, maxlength: REPLY_MAX, autocomplete: "off", enterkeyhint: "send", placeholder: t("posts.replyPh"), "aria-label": t("posts.replyPh"),
+        onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(); } } }),
+      h("button", { class: "so-icon-btn", type: "button", "aria-label": t("posts.send"), title: t("posts.send"), onclick: send }, ctx.icon("send-horizontal")));
+  }
+
+  function card({ conv, post }) {
+    if (post.deleted === "admin") return h("article", { class: "so-gone" }, ic("trash"), t("posts.deletedAdmin", { group: conv.name }));
+    const folded = client().foldedBy(conv, post);
+    if (folded && !post.reports?.length && !st.openFolded && !st.unfolded.has(post.id)) {
+      return h("article", { class: "so-folded" },
+        h("span", { class: "so-folded-text" }, `${TAKE_EMOJI[folded.take]} `, t("posts.folded", { word: t(`posts.take.${folded.take}`), who: people(folded.who) })),
+        h("button", { class: "so-link", type: "button", onclick: () => { st.unfolded.add(post.id); ctx.render(); } }, t("posts.show")));
+    }
+    const admin = client().isGroupAdmin(conv);
+    const myTake = post.takes?.[conv.myPerson]?.e;
+    return h("article", { class: `so-card t-${post.type}` },
+      post.reports?.length ? h("div", { class: "so-reports" },
+        post.reports.map((r) => h("p", {}, t("posts.reports", { who: r.name, reason: t(`posts.reason.${r.r}`) }))),
+        h("div", { class: "so-report-actions" },
+          h("button", { class: "so-btn danger", type: "button", onclick: async () => {
+            if (await ctx.ask({ title: t("posts.deleteAsk"), lines: post.shareable ? [t("posts.deleteAskShared")] : [], ok: t("posts.delete"), danger: true })) {
+              await client().deletePost(conv.id, post.id); ctx.render();
+            }
+          } }, t("posts.delete")),
+          h("button", { class: "so-btn ghost", type: "button", onclick: () => client().dismissReports(conv.id, post.id).then(() => ctx.render()) }, t("posts.keep")))) : null,
+      post.share ? h("p", { class: "so-shared" }, ic("repeat"), t("posts.sharedBy", { name: post.name, author: post.share.n })) : null,
+      h("header", { class: "so-head" }, avatarOf(conv, post),
+        h("div", { class: "so-who" }, h("span", { class: "so-name" }, post.name),
+          h("button", { class: "so-author-sub", type: "button", onclick: () => ctx.openGroup(conv.id) }, t("posts.inGroup", { group: conv.name }), " · ", ctx.ago(post.ts))),
+        h("span", { class: `so-type t-${post.type}` }, `${TYPE_EMOJI[post.type]} ${t(`posts.type.${post.type}`)}`),
+        h("button", { class: "so-icon-btn", type: "button", "aria-label": t("posts.menu"), title: t("posts.menu"),
+          onclick: () => { st.sheet = { kind: "menu", conv, post }; ctx.render(); } }, ic("dots"))),
+      post.mine && ["sending", "failed"].includes(post.status) ? h("p", { class: `so-status ${post.status}` }, post.status === "failed"
+        ? h("button", { class: "so-link", type: "button", onclick: () => client().retryPost(conv.id, post.id).then(() => ctx.render()) }, t("posts.failed"))
+        : t("posts.sending")) : null,
+      post.text ? h("p", { class: "so-text" }, ctx.linkify(post.text)) : null,
+      post.file ? ctx.attachment({ file: post.file }) : null,
+      takesLine(conv, post),
+      st.takeFor === post.id ? h("div", { class: "so-take-pick" }, POST_TAKES.map((take) =>
+        h("button", { class: `so-chip${myTake === take ? " on" : ""}${FOLDING_TAKES.includes(take) ? " warn" : ""}`, type: "button",
+          onclick: () => { st.takeFor = null; client().takePost(conv.id, post.id, take).then(() => ctx.render()); } }, `${TAKE_EMOJI[take]} ${t(`posts.take.${take}`)}`))) : null,
+      replies(conv, post), replyInput(conv, post),
+      h("footer", { class: "so-actions" },
+        post.mine ? null : h("button", { class: `so-act${myTake ? " on" : ""}`, type: "button",
+          onclick: () => { st.takeFor = st.takeFor === post.id ? null : post.id; ctx.render(); } }, h("span", { class: "so-act-emoji" }, myTake ? TAKE_EMOJI[myTake] : "💭"), t("posts.opinion")),
+        h("button", { class: "so-act", type: "button", onclick: () => { st.replyFor = st.replyFor === post.id ? null : post.id; ctx.render();
+          queueMicrotask(() => document.getElementById(`so-reply-${post.ref.i}`)?.focus()); } }, ic("chat"), t("posts.reply")),
+        client().canShare(post) ? h("button", { class: "so-act", type: "button", onclick: () => { st.sheet = { kind: "share", conv, post }; ctx.render(); } }, ic("repeat"), t("posts.share")) : null));
+  }
+
+  function feed(groups) {
+    const hidden = hiddenTypes();
+    const items = client().postFeed().filter(({ post }) => !hidden.has(post.type));
+    if (!items.length && !groups.length) return [];
+    if (!items.length) {
+      return [h("section", { class: "so-empty" }, h("h2", {}, t("posts.empty")), h("p", {}, t("posts.emptySub")))];
+    }
+    const out = [], perDay = new Map();
+    for (const item of items) {
+      const key = `${item.conv.id}:${item.post.by}:${new Date(item.post.ts).toDateString()}`;
+      perDay.set(key, (perDay.get(key) || 0) + 1);
+      if (st.cap && perDay.get(key) > 2 && !st.uncapped.has(key)) {
+        if (perDay.get(key) === 3) {
+          const rest = items.filter((x) => `${x.conv.id}:${x.post.by}:${new Date(x.post.ts).toDateString()}` === key).length - 2;
+          out.push(h("div", { class: "so-capped" }, h("span", {}, t("posts.more", { name: item.post.name, n: rest })),
+            h("button", { class: "so-link", type: "button", onclick: () => { st.uncapped.add(key); ctx.render(); } }, t("posts.seeAll"))));
         }
         continue;
       }
-      out.push(card(p));
+      out.push(card(item));
     }
-    out.push(h("section", { class: "so-end" },
-      h("div", { class: "so-end-badge" }, ic("check")),
-      h("h2", {}, w("caught")),
-      h("p", {}, w("caughtSub"))));
+    out.push(h("section", { class: "so-end" }, h("div", { class: "so-end-badge" }, ic("check")), h("h2", {}, t("posts.caught")), h("p", {}, t("posts.caughtSub"))));
     return out;
   }
 
   function typeBar() {
-    return h("div", { class: "so-typebar", role: "toolbar", "aria-label": w("filterTypes") },
-      Object.keys(TYPES).map((t) => h("button", { class: `so-chip so-type-chip t-${t}${st.hiddenTypes.has(t) ? " off" : " on"}`, "aria-pressed": st.hiddenTypes.has(t) ? "false" : "true",
-        onclick: () => { st.hiddenTypes.has(t) ? st.hiddenTypes.delete(t) : st.hiddenTypes.add(t); refresh(); } }, `${TYPES[t].emoji} ${typeName(t)}`)));
+    const hidden = hiddenTypes();
+    return h("div", { class: "so-typebar", role: "toolbar", "aria-label": t("posts.filterTypes") },
+      POST_TYPES.map((type) =>
+        h("button", { class: `so-chip so-type-chip t-${type}${hidden.has(type) ? " off" : " on"}`, type: "button",
+          "aria-pressed": hidden.has(type) ? "false" : "true",
+          onclick: () => {
+            const next = new Set(hidden);
+            hidden.has(type) ? next.delete(type) : next.add(type);
+            client().setPrefs({ postsHiddenTypes: [...next] }).then(() => ctx.render());
+          } }, `${TYPE_EMOJI[type]} ${t(`posts.type.${type}`)}`)));
   }
 
-  function sheet() {
+  function sheet(groups) {
     const s = st.sheet;
     if (!s) return null;
-    const close = () => { st.sheet = null; refresh(); };
+    const close = () => { st.sheet = null; ctx.render(); };
     let body;
     if (s.kind === "menu") {
-      const p = s.p;
-      const why = p.sharedBy ? w("whyShare", { name: p.sharedBy }) : p.group ? w("whyGroup", { group: p.group }) : w("whyFollow", { name: p.who });
+      const { conv, post } = s, admin = client().isGroupAdmin(conv), off = muted().has(`${conv.id}:${post.by}`);
       body = [
-        h("h2", {}, ic("info"), w("why")),
-        h("p", { class: "so-why" }, why),
-        h("p", { class: "so-why muted" }, w("whyNo")),
+        h("h2", {}, ic("info"), t("posts.why")),
+        h("p", { class: "so-why" }, t("posts.whyGroup", { group: conv.name })),
+        h("p", { class: "so-why muted" }, t("posts.whyNo")),
         h("div", { class: "so-menu" },
-          p.group && p.admin ? h("button", { class: "so-menu-item danger", onclick: () => { p.deleted = true; st.sheet = null; toast(w("deleted", { group: p.group })); } }, ic("trash"), w("adminDelete")) : null,
-          p.mine ? null : h("button", { class: "so-menu-item", onclick: () => { st.sheet = { kind: "report", p }; refresh(); } }, ic("flag"), w("report"))),
+          post.mine || admin ? h("button", { class: "so-menu-item danger", type: "button", onclick: async () => {
+            const lines = post.shareable ? [t("posts.deleteAskShared")] : [];
+            if (await ctx.ask({ title: t("posts.deleteAsk"), lines, ok: t("posts.delete"), danger: true })) {
+              await client().deletePost(conv.id, post.id); st.sheet = null; ctx.render();
+            }
+          } }, ic("trash"), t("posts.delete")) : null,
+          h("button", { class: "so-menu-item", type: "button", onclick: () => client().hidePost(conv.id, post.id).then(() => { st.sheet = null; ctx.render(); }) }, ic("eye"), t("posts.hide")),
+          post.mine ? null : h("button", { class: "so-menu-item", type: "button", onclick: () => client().mutePoster(conv.id, post.by, !off).then(() => { st.sheet = null; ctx.render(); }) },
+            ic("eye"), off ? t("posts.unmute") : t("posts.mute", { name: post.name })),
+          post.mine || admin ? null : h("button", { class: "so-menu-item", type: "button", onclick: () => { st.sheet = { kind: "report", conv, post }; ctx.render(); } }, ic("flag"), t("posts.report"))),
       ];
     } else if (s.kind === "report") {
-      const p = s.p;
+      const { conv, post } = s, owner = person(conv, client().creatorPerson(conv));
       body = [
-        h("h2", {}, ic("flag"), w("reportTitle")),
-        h("p", { class: "so-why muted" }, p.group ? w("reportSub", { group: p.group }) : w("reportSubFollow")),
-        h("div", { class: "so-menu" }, WORDS[lang()].reasons.map((r) => h("button", { class: "so-menu-item", onclick: () => { p.reported = true; st.sheet = null; toast(w("reported")); } }, r))),
+        h("h2", {}, ic("flag"), t("posts.reportTitle")),
+        h("p", { class: "so-why muted" }, t("posts.reportSub", { name: owner?.name || client().me?.name || "?", group: conv.name })),
+        h("div", { class: "so-menu" }, REPORT_REASONS.map((reason) =>
+          h("button", { class: "so-menu-item", type: "button", onclick: async () => {
+            const ok = await client().reportPost(conv.id, post.id, reason);
+            st.sheet = null;
+            if (ok) toast(t("posts.reported", { name: owner?.name || client().me?.name || "?" }));
+            ctx.render();
+          } }, t(`posts.reason.${reason}`)))),
       ];
     } else if (s.kind === "share") {
-      const p = s.p;
-      const hops = p.sharedBy ? 1 : 0;
-      const delay = hops ? w("hour") : null;
+      const { conv, post } = s, delay = shareDelay((post.share?.h || 0) + 1);
+      const targets = groups.filter((g) => g.id !== conv.id);
       body = [
-        h("h2", {}, ic("repeat"), w("shareTitle")),
-        h("div", { class: "so-share-preview" }, avatar(p.who, p.av, { small: true }), h("span", {}, p.text.length > 90 ? `${p.text.slice(0, 90)}…` : p.text)),
-        h("p", { class: `so-why${hops ? " so-delay" : ""}` }, hops ? [ic("clock"), w("shareLater", { delay })] : w("shareNow")),
-        h("div", { class: "so-sheet-foot" },
-          h("button", { class: "so-btn ghost", onclick: close }, w("cancel")),
-          h("button", { class: "so-btn primary", onclick: () => { p.sharedByMe = true; st.sheet = null; toast(w("sharedToast", { when: hops ? w("inDelay", { delay }) : w("now") })); } }, w("shareGo"))),
+        h("h2", {}, ic("repeat"), t("posts.shareTitle")),
+        h("div", { class: "so-share-preview" }, avatarOf(conv, post), h("span", {}, post.text.length > 90 ? `${post.text.slice(0, 90)}…` : post.text || t("posts.type.photo"))),
+        h("p", { class: `so-why${delay ? " so-delay" : ""}` }, delay ? [ic("clock"), t("posts.shareLater", { delay: delayText(delay) })] : targets.length ? t("posts.shareNow") : t("posts.shareNone")),
+        h("div", { class: "so-menu" }, targets.map((g) => h("button", { class: "so-menu-item", type: "button", onclick: async () => {
+          st.sheet = null;
+          const shared = await client().sharePost(conv.id, post.id, g.id);
+          toast(shared ? t("posts.sharedToast", { when: delay ? t("posts.inDelay", { delay: delayText(delay) }) : t("posts.now") }) : t("posts.already"));
+        } }, ic("repeat"), g.name))),
       ];
     } else if (s.kind === "filters") {
+      const off = muted();
       const toggle = (label, on, flip) => h("label", { class: "so-toggle" }, h("span", {}, label),
-        h("input", { type: "checkbox", checked: on, onchange: () => { flip(); refresh(); } }));
+        h("input", { type: "checkbox", checked: on, onchange: () => { flip(); ctx.render(); } }));
       body = [
-        h("h2", {}, ic("sliders"), w("filters")),
-        h("p", { class: "so-label" }, w("filterTypes")),
-        typeBar(),
-        toggle(w("showFolded"), st.openFolded, () => { st.openFolded = !st.openFolded; }),
-        toggle(w("cap"), st.cap, () => { st.cap = !st.cap; }),
-        h("div", { class: "so-sheet-foot" }, h("button", { class: "so-btn primary", onclick: close }, w("done"))),
+        h("h2", {}, ic("sliders"), t("posts.filters")),
+        h("p", { class: "so-label" }, t("posts.filterTypes")), typeBar(),
+        toggle(t("posts.showFolded"), st.openFolded, () => { st.openFolded = !st.openFolded; }),
+        toggle(t("posts.cap"), st.cap, () => { st.cap = !st.cap; }),
+        off.size ? h("p", { class: "so-label" }, t("posts.muted")) : null,
+        h("div", { class: "so-menu" }, [...off].map((id) => {
+          const [convId, who] = id.split(":"), conv = client().convs.find((c) => c.id === convId);
+          const p = person(conv, who);
+          return conv && h("button", { class: "so-menu-item", type: "button", onclick: () => client().mutePoster(convId, who, false).then(() => ctx.render()) },
+            ic("eye"), `${p?.name || "?"} (${conv.name}) · ${t("posts.unmute")}`);
+        })),
+        h("div", { class: "so-sheet-foot" }, h("button", { class: "so-btn primary", type: "button", onclick: close }, t("posts.done"))),
       ];
     }
     return h("div", { class: "so-scrim", onclick: (e) => { if (e.target === e.currentTarget) close(); } },
       h("div", { class: "so-sheet", role: "dialog", "aria-modal": "true" },
-        h("button", { class: "so-icon-btn so-close", "aria-label": w("cancel"), onclick: close }, ic("x")), body));
+        h("button", { class: "so-icon-btn so-close", type: "button", "aria-label": t("posts.cancel"), title: t("posts.cancel"), onclick: close }, ic("x")), body));
   }
 
-  function refresh() {
-    const draft = screen.querySelector("#so-text")?.value; // kept while chips are tapped
-    screen.replaceChildren(...[
+  function view() {
+    const groups = client().postGroups();
+    if (!document.querySelector(".so-screen")) { st.sheet = null; st.takeFor = null; st.replyFor = null; } // coming (back) to the tab
+    if (document.visibilityState === "visible" && client().hasNewPosts()) queueMicrotask(() => client().setPrefs({ postsSeen: Date.now() })); // the dot goes
+    if (st.sheet && st.sheet !== st.sheetShown) queueMicrotask(() => document.querySelector(".so-sheet .so-menu-item, .so-sheet button")?.focus({ preventScroll: true }));
+    st.sheetShown = st.sheet;
+    const screen = h("div", { class: "so-screen" },
       h("header", { class: "so-bar" },
-        h("div", { class: "so-titles" }, h("h1", {}, ic("sparkles", "so-title-ic"), w("title")), h("p", {}, w("sub"))),
-        h("button", { class: "so-icon-btn", "aria-label": w("filters"), title: w("filters"), onclick: () => { st.sheet = { kind: "filters" }; refresh(); } }, ic("sliders"))),
-      h("p", { class: "so-preview" }, ic("eye"), w("preview")),
-      typeBar(),
-      composer(),
-      h("div", { class: "so-feed" }, feed()),
-      sheet(),
-      st.toast ? h("div", { class: "so-toast", role: "status" }, st.toast) : null,
-    ].filter(Boolean));
-    const ta = screen.querySelector("#so-text");
-    if (ta && draft) ta.value = draft;
+        h("div", { class: "so-titles" }, h("h1", {}, ic("sparkles", "so-title-ic"), t("posts.tab")), h("p", {}, t("posts.sub"))),
+        groups.length ? h("button", { class: "so-icon-btn", type: "button", "aria-label": t("posts.filters"), title: t("posts.filters"),
+          onclick: () => { st.sheet = { kind: "filters" }; ctx.render(); } }, ic("sliders")) : null),
+      groups.length ? typeBar() : null,
+      groups.length ? composer(groups) : h("section", { class: "so-empty" },
+        h("h2", {}, t("posts.noGroup")), h("p", {}, t("posts.noGroupSub")),
+        h("button", { class: "so-btn primary", type: "button", onclick: () => ctx.newGroup() }, t("home.newGroup"))),
+      h("div", { class: "so-feed" }, feed(groups)),
+      sheet(groups),
+      st.toast && !st.sheet ? h("div", { class: "so-toast", role: "status" }, st.toast) : null);
+    return [screen, ctx.tabBar("social")];
   }
 
   return {
-    name: "social",
-    icon: () => ic("newspaper"),
-    label: () => w("tab"),
-    view: () => { refresh(); return [screen, ctx.tabBar("social")]; },
+    name: "social", icon: () => ic("newspaper"), label: () => t("posts.tab"), view,
+    hasNew: () => client().hasNewPosts(), nextAt: () => client().nextPostAt(),
   };
 }

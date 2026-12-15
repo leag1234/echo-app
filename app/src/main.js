@@ -19,7 +19,7 @@ const LANG_KEY = "oc-lang"; // copy of the language preference, readable before 
 
 let client;
 let view = { name: "home" };
-let social = null; // the Publications preview (web/app/social/), if that folder is there
+let social = null; // the Posts tab (web/app/social/), if that folder is there
 let relayStatus = [];
 let lastSig = ""; // what the screen showed last (render: nothing rebuilt when it is the same)
 let notices = [];
@@ -2795,10 +2795,11 @@ async function loadBook() {
 }
 
 function tabBar(current) {
-  const tab = (name, ic, label) => h("button", { type: "button", "aria-current": current === name ? "page" : null, onclick: () => go({ name }) }, typeof ic === "string" ? icon(ic) : ic, h("span", {}, label));
+  const tab = (name, ic, label, dot = false) => h("button", { type: "button", "aria-current": current === name ? "page" : null, onclick: () => go({ name }) },
+    typeof ic === "string" ? icon(ic) : ic, h("span", {}, label), dot ? h("span", { class: "tab-dot", "aria-label": t("posts.new") }) : null);
   return h("nav", { class: "tabbar", "aria-label": t("tabs.label") },
     tab("home", "message-square", t("tabs.chats")), tab("contacts", "users", t("tabs.contacts")),
-    social ? tab("social", social.icon(), social.label()) : null);
+    social ? tab("social", social.icon(), social.label(), current !== "social" && social.hasNew()) : null);
 }
 
 // Second welcome screen: use the contacts of this phone (or say simply why not).
@@ -3204,13 +3205,20 @@ const VIEWS = {
   member: renderMember, handover: renderHandOver, forward: renderForward, search: renderSearch, linknew: renderLinkNew, linkconfirm: renderLinkConfirm, scan: renderScan, handoff: renderHandoff, transferIn: renderTransferIn, appearance: renderAppearance, contactsAsk: renderContactsAsk, getApp: renderGetApp, contacts: renderContacts, person: renderPerson, write: renderWrite, botinfo: renderBotInfo, about: renderAbout,
 };
 
-// Optional module: the Publications preview (web/app/social/). Deleting that folder removes the tab; the
-// import below then fails quietly.
+// The "Posts" tab (web/app/social/): short posts inside one's groups. Deleting that folder removes the tab.
 social = await import("../social/social.js").then((m) => m.mount({
-  h, avatar, tabBar, lang: () => getLang(), me: () => client?.me ? { ...client.me, avatar: myAvatar() } : null,
-  groups: () => (client?.convs || []).filter((c) => c.kind === "group" && !c.left && !c.removed).map((c) => c.name),
-})).catch(() => null);
+  h, avatar, icon, t, client: () => client, render, ask, attachment, prepareFile,
+  openGroup: (id) => go({ name: "chat", id }), newGroup: () => go({ name: "newgroup" }),
+  linkify, list: (names) => new Intl.ListFormat(getLang(), { type: "conjunction" }).format(names), ago: fmtWhen, tabBar, me: () => client?.me ? { ...client.me, avatar: myAvatar() } : null,
+})).catch((e) => { console.error(e); return null; });
 if (social) VIEWS.social = social.view;
+let postsTimer = null; // a share of a share shows up later: draw the screen again then
+const armPostsTimer = () => {
+  clearTimeout(postsTimer);
+  const at = social?.nextAt?.();
+  if (!at) return;
+  postsTimer = setTimeout(render, Math.min(Math.max(at - Date.now() + 20, 0), 3600000));
+};
 
 let lastViewKey = "";
 const viewKey = () => [view.name, view.id, view.joinId, view.invite?.s, view.groupId, view.offer?.s, view.linkId, view.person, view.pick, view.p?.name].join("|");
@@ -3283,6 +3291,7 @@ function render() {
   const sig = kids.map((k) => k.outerHTML).join("");
   if (sig === lastSig && root.childElementCount === kids.length) {
     lastViewKey = viewKey();
+    armPostsTimer();
     return;
   }
   lastSig = sig;
@@ -3293,6 +3302,7 @@ function render() {
   if (unread > ui.unread) buzz(15); // a new message elsewhere
   ui.unread = unread;
   lastViewKey = viewKey();
+  armPostsTimer();
   if (lastViewKey !== before) return;
   for (const [id, v] of Object.entries(values)) { const el = document.getElementById(id); if (el && !el.value) el.value = v; }
   if (active) {
@@ -3933,7 +3943,7 @@ async function start() {
   client.onErase = onErase;
   calls = new Calls(client, { onChange: () => { renderCall(); render(); tellAppCall(); }, onLine: (id, key, params) => client.addCallLine(id, key, params), quiet: quietCall,
     onNotice: (key, params) => { const n = t(key, params); if (!notices.includes(n)) notices = [...notices, n].slice(-4); render(); }, t });
-  if (globalThis.OC_TEST_RELAY || globalThis.OC_DEBUG_HOOK) window.__echo = { client, calls }; // tests and remote debugging only (set before the page loads)
+  if (globalThis.OC_TEST_RELAY || globalThis.OC_DEBUG_HOOK) window.__echo = { client, calls, go, t }; // tests and remote debugging only (set before the page loads)
   // Countdowns of ephemeral messages on the open conversation: refreshed every 5 s.
   setInterval(() => {
     const c = view.name === "chat" && client.convs.find((x) => x.id === view.id);

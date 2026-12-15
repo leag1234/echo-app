@@ -44,6 +44,8 @@ class Relay {
     this.pendingOk = new Map();
     this.backoff = 1000;
     this.lastError = "";
+    this.catching = new Map(); // subscription -> when it was asked, until the relay has sent all it stored (EOSE)
+    this.lastEvent = 0;
   }
 
   connect() {
@@ -73,6 +75,7 @@ class Relay {
     ws.onerror = () => { this.lastError = "websocket error"; };
     ws.onclose = () => {
       this.ws = null;
+      this.catching.clear();
       if (this.state !== "closed") this.retry();
     };
   }
@@ -90,7 +93,7 @@ class Relay {
   wake() {
     if (this.state === "closed") return;
     if (this.state === "open" && this.ws?.readyState === 1) return;
-    if (this.state === "open") { try { this.ws.onclose = null; this.ws.close(); } catch {} this.ws = null; this.state = "idle"; }
+    if (this.state === "open") { try { this.ws.onclose = null; this.ws.close(); } catch {} this.ws = null; this.state = "idle"; this.catching.clear(); }
     if (this.state !== "idle") return; // connecting already
     clearTimeout(this.retryTimer);
     this.backoff = 1000;
@@ -98,7 +101,11 @@ class Relay {
   }
 
   send(msg) {
-    if (this.state === "open" && this.ws?.readyState === 1) this.ws.send(JSON.stringify(msg));
+    if (this.state === "open" && this.ws?.readyState === 1) {
+      if (msg[0] === "REQ") this.catching.set(msg[1], Date.now()); // until its EOSE: what comes may be stored events
+      if (msg[0] === "CLOSE") this.catching.delete(msg[1]);
+      this.ws.send(JSON.stringify(msg));
+    }
     else this.queue.push(msg);
   }
 
@@ -107,17 +114,20 @@ class Relay {
     try { msg = JSON.parse(data); } catch { return; }
     const [type] = msg;
     if (type === "EVENT") {
+      this.lastEvent = Date.now();
       const evt = msg[2];
       if (evt && verifyEvent(evt)) this.pool.deliver(evt, this.url, msg[1]);
     } else if (type === "OK") {
       const done = this.pendingOk.get(msg[1]);
       if (done) { this.pendingOk.delete(msg[1]); done({ relay: this.url, ok: msg[2], message: msg[3] || "" }); }
     } else if (type === "EOSE") {
+      this.catching.delete(msg[1]);
       this.pool.onEose?.(msg[1], this.url);
     } else if (type === "AUTH") {
       // NIP-42: answer with a throw-away key; we never read events addressed to a key.
       this.send(["AUTH", signEvent({ kind: 22242, tags: [["relay", this.url], ["challenge", msg[1]]] })]);
     } else if (type === "CLOSED" || type === "NOTICE") {
+      if (type === "CLOSED") this.catching.delete(msg[1]);
       this.lastError = `${type}: ${msg[msg.length - 1]}`;
       this.pool.status();
     }
