@@ -1273,7 +1273,10 @@ function messageList(items, opts = {}) {
     out.push(h("li", { class: "msg me first last preparing", role: "status" }, h("div", { class: "bubble" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "att-note" }, t("chat.preparing")))));
   const list = h("ol", { class: "messages", role: "log", "aria-live": "polite", "aria-label": t("chat.messages") }, ...out);
   const stick = ui.atBottom;
-  queueMicrotask(() => { if (stick) list.scrollTop = list.scrollHeight; });
+  queueMicrotask(() => {
+    list.style.setProperty("--sb", `${list.offsetWidth - list.clientWidth}px`); // 0 where scroll bars lie over the page
+    if (stick) list.scrollTop = list.scrollHeight;
+  });
   // Photos and videos get their height once loaded (after this): while the person has not scrolled up,
   // the latest message stays at the bottom, in view.
   // Only the person's own scrolling counts (the browser also moves it when a photo above gets its height).

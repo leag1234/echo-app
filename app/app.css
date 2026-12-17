@@ -221,7 +221,7 @@ button.mode-line { border: none; background: none; color: var(--text-muted); }
 .mode-line .i { width: 1rem; height: 1rem; flex: none; }
 .chat-name .shield { display: inline-flex; align-items: center; flex: none; color: var(--primary); }
 .chat-name .shield .i { width: 1rem; height: 1rem; }
-.messages { list-style: none; margin: 0 calc(-1 * var(--gutter)); padding: var(--space-2) var(--gutter); flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px; min-height: 40vh; overscroll-behavior: contain; }
+.messages { list-style: none; margin: 0 calc(-1 * var(--gutter)); padding: var(--space-2) var(--gutter); flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px; min-height: 40vh; overscroll-behavior: contain; scrollbar-color: color-mix(in srgb, var(--text) 45%, transparent) transparent; }
 .msg { display: flex; flex-direction: column; max-width: 78%; min-width: 0; }
 .msg > .bubble { max-width: 100%; }
 .msg.first { margin-top: var(--space-2); }
@@ -584,7 +584,12 @@ main.view-split { max-width: none; padding: 0; height: 100dvh; }
 .pane-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow-y: auto; padding: var(--space-3) var(--space-6) 0; }
 .pane-main > * { width: 100%; max-width: 47.5rem; margin-left: auto; margin-right: auto; }
 .pane-main.view-chat, .pane-main.view-pending { overflow: hidden; }
-.pane-main .messages { margin: 0 auto; padding-left: 0; padding-right: 0; }
+/* As wide as the pane, so that the scroll bar is at its edge; the messages stay in the centred column, lined up
+   with the bar and the composer (--sb: the room the scroll bar takes, see messageList). */
+.pane-main .messages {
+  --side: calc(var(--space-6) + max(0px, (100% - 47.5rem) / 2));
+  width: auto; max-width: none; margin: 0 calc(-1 * var(--space-6)); padding-left: var(--side); padding-right: calc(var(--side) - var(--sb, 0px));
+}
 .split .chat-bar .back { display: none; }
 .pane-empty { margin: auto; text-align: center; color: var(--text-muted); display: flex; flex-direction: column; align-items: center; gap: var(--space-3); }
 
