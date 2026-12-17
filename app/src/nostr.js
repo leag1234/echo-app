@@ -62,7 +62,13 @@ class Relay {
       return this.retry();
     }
     this.ws = ws;
+    this.connectingSince = Date.now();
+    // A connection started while the system held the network (Echo in the background, a switch between Wi-Fi
+    // and mobile data) can hang without failing: given up after a while, and tried again.
+    clearTimeout(this.connectTimer);
+    this.connectTimer = setTimeout(() => this.giveUp(ws, "connect timeout"), this.pool.connectTimeoutMs ?? 12000);
     ws.onopen = () => {
+      clearTimeout(this.connectTimer);
       this.state = "open";
       this.backoff = 1000;
       this.pool.status();
@@ -74,10 +80,21 @@ class Relay {
     ws.onmessage = (m) => this.onMessage(m.data);
     ws.onerror = () => { this.lastError = "websocket error"; };
     ws.onclose = () => {
+      clearTimeout(this.connectTimer);
       this.ws = null;
       this.catching.clear();
       if (this.state !== "closed") this.retry();
     };
+  }
+
+  // Drops a connection that is still being made, and tries again.
+  giveUp(ws, why) {
+    if (this.ws !== ws || this.state !== "connecting") return;
+    ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+    try { ws.close(); } catch {}
+    this.ws = null;
+    this.lastError = why;
+    this.retry();
   }
 
   retry() {
@@ -94,7 +111,8 @@ class Relay {
     if (this.state === "closed") return;
     if (this.state === "open" && this.ws?.readyState === 1) return;
     if (this.state === "open") { try { this.ws.onclose = null; this.ws.close(); } catch {} this.ws = null; this.state = "idle"; this.catching.clear(); }
-    if (this.state !== "idle") return; // connecting already
+    if (this.state === "connecting" && Date.now() - this.connectingSince > 4000) this.giveUp(this.ws, "restarted"); // begun before
+    if (this.state !== "idle") return; // connecting (just now)
     clearTimeout(this.retryTimer);
     this.backoff = 1000;
     this.connect();
@@ -192,7 +210,7 @@ export class Pool {
 
   // Stops for good: no reconnection.
   close() {
-    for (const r of this.relays) { r.state = "closed"; clearTimeout(r.retryTimer); try { r.ws?.close(); } catch {} }
+    for (const r of this.relays) { r.state = "closed"; clearTimeout(r.retryTimer); clearTimeout(r.connectTimer); try { r.ws?.close(); } catch {} }
     this.subs.clear();
   }
 

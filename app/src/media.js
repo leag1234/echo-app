@@ -28,7 +28,7 @@ const STALL_MS = 45000;
 const host = (server) => server.replace(/^https?:\/\//, "");
 function uploadTo(server, body, x, onProgress) {
   const done = (status, text, reason) => {
-    if (status < 200 || status >= 300) throw new Error(`${host(server)}: ${status} ${reason || ""}`.trim());
+    if (status < 200 || status >= 300) throw Object.assign(new Error(`${host(server)}: ${status} ${reason || ""}`.trim()), { final: status < 500 });
     const desc = JSON.parse(text || "{}");
     if (desc.sha256 && desc.sha256 !== x) throw new Error(`${host(server)}: wrong hash`);
     return desc.url || `${server}/${x}`;
@@ -57,8 +57,29 @@ function uploadTo(server, body, x, onProgress) {
 }
 
 // Returns the metadata to put in the MLS message. Throws if no server took the file.
+// The network often comes back a few seconds late (Echo back to the front, a switch between Wi-Fi and mobile
+// data): what failed for that reason is tried again, for retryMs from the start, before the error shows.
+// A server's refusal (4xx) is not tried again.
 const BIG = 1024 * 1024;
-export async function encryptAndUpload(bytes, { name, mime, w, h, thumb, dur, voice } = {}, { onProgress } = {}) {
+export const UPLOAD_RETRY = { ms: 45000, waits: [2000, 5000, 10000, 15000] };
+export async function encryptAndUpload(bytes, info = {}, { onProgress, retryMs = UPLOAD_RETRY.ms } = {}) {
+  if (bytes.length > MAX_FILE_BYTES) throw keyedError(`File too large (max ${MAX_FILE_BYTES / 1048576} MB).`, "error.fileTooBig", { mb: MAX_FILE_BYTES / 1048576 });
+  const t0 = Date.now();
+  for (let i = 0; ; i++) {
+    try { return await encryptAndUploadOnce(bytes, info, { onProgress }); } catch (e) {
+      const left = retryMs - (Date.now() - t0);
+      if (e.final || left < 1000) throw e;
+      const wait = Math.min(UPLOAD_RETRY.waits[Math.min(i, UPLOAD_RETRY.waits.length - 1)], left); // the last try at retryMs
+      onProgress?.(0, 1);
+      await new Promise((ok) => { // sooner if the system says the network is back
+        const done = () => { clearTimeout(timer); globalThis.removeEventListener?.("online", done); ok(); };
+        const timer = setTimeout(done, wait);
+        globalThis.addEventListener?.("online", done);
+      });
+    }
+  }
+}
+async function encryptAndUploadOnce(bytes, { name, mime, w, h, thumb, dur, voice } = {}, { onProgress } = {}) {
   if (bytes.length > MAX_FILE_BYTES) throw keyedError(`File too large (max ${MAX_FILE_BYTES / 1048576} MB).`, "error.fileTooBig", { mb: MAX_FILE_BYTES / 1048576 });
   const key = crypto.getRandomValues(new Uint8Array(32));
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -71,10 +92,10 @@ export async function encryptAndUpload(bytes, { name, mime, w, h, thumb, dur, vo
   if (ct.length > BIG) {
     const errors = [];
     for (const s of BLOSSOM_SERVERS) {
-      try { return meta([await uploadTo(s, ct, x, onProgress)]); } catch (e) { errors.push(e.message); onProgress?.(0, ct.length); }
+      try { return meta([await uploadTo(s, ct, x, onProgress)]); } catch (e) { errors.push(e); onProgress?.(0, ct.length); }
     }
-    const details = errors.join("; ");
-    throw keyedError(`No file server accepted the upload (${details}).`, "error.uploadFailed", { details });
+    const details = errors.map((e) => e.message).join("; ");
+    throw Object.assign(keyedError(`No file server accepted the upload (${details}).`, "error.uploadFailed", { details }), { final: errors.every((e) => e.final) });
   }
   // A small one: copies on every server for redundancy, but do not wait for a slow one: as soon as one
   // server has the file, give the others 3 more seconds. Blobs are content-addressed, so a late copy still serves.
@@ -88,7 +109,7 @@ export async function encryptAndUpload(bytes, { name, mime, w, h, thumb, dur, vo
   const urls = results.filter((r) => r.status === "fulfilled").map((r) => r.value);
   if (!urls.length) {
     const details = results.map((r) => r.reason?.message || "timeout").join("; ");
-    throw keyedError(`No file server accepted the upload (${details}).`, "error.uploadFailed", { details });
+    throw Object.assign(keyedError(`No file server accepted the upload (${details}).`, "error.uploadFailed", { details }), { final: results.every((r) => r.reason?.final) });
   }
   return meta(urls);
 }

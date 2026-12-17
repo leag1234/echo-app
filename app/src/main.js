@@ -64,6 +64,7 @@ const pickerBroken = () => { try { return localStorage.getItem("echo-no-picker")
 const canPickApi = "contacts" in navigator && typeof navigator.contacts?.select === "function";
 let canPick = canPickApi && !pickerBroken();
 const startedAt = Date.now();
+const OFFLINE_AFTER_MS = 15000; // the "Offline" banner: no relay connected for this long
 let wokeAt = 0; // last time Echo came back to the front (or the network came back)
 
 // --- icons (Lucide subset in icons/sprite.svg, see tools/icons.py) and the seal -------------------------
@@ -2774,7 +2775,7 @@ let bookReadAt = 0;
 function wake() {
   wokeAt = Date.now();
   client?.wake();
-  setTimeout(() => document.getElementById("netbar")?.replaceWith(renderFooter()), 6500); // the banner, if still offline
+  setTimeout(() => document.getElementById("netbar")?.replaceWith(renderFooter()), OFFLINE_AFTER_MS + 500); // the banner, if still offline
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
 window.addEventListener("online", wake);
@@ -3194,8 +3195,9 @@ function renderHandoff() {
 
 function renderFooter() {
   const open = relayStatus.filter((r) => r.state === "open").length;
-  // Not during the first seconds, nor right after coming back to the front (the relays reconnect).
-  const offline = relayStatus.length > 0 && open === 0 && Date.now() - Math.max(startedAt, wokeAt) > 6000;
+  // Not during the first seconds, nor right after coming back to the front (the relays reconnect, and the
+  // system often gives the network back a few seconds late).
+  const offline = relayStatus.length > 0 && open === 0 && Date.now() - Math.max(startedAt, wokeAt) > OFFLINE_AFTER_MS;
   return h("div", { class: `netbar${offline ? " off" : ""}`, id: "netbar", role: "status" },
     offline ? (client?.tor ? [icon("shield", "inline"), t("tor.notConnected")] : [icon("wifi-off", "inline"), t("common.offline")]) : null);
 }

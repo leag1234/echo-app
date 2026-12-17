@@ -731,7 +731,7 @@ export class Client {
       this.pool[fn] = (evt, ...rest) => (this.offNetEvent(evt) ? Promise.resolve([]) : orig(evt, ...rest));
     }
     // Through Tor, a relay's "OK" can take well over 8 s to come back (behind the backlog it sends).
-    if (this.tor) this.pool.okTimeoutMs = 45000;
+    if (this.tor) { this.pool.okTimeoutMs = 45000; this.pool.connectTimeoutMs = 90000; } // a circuit takes its time
     // Moved to the Echo app (transfer.js): this copy stays still, the app goes on with the same keys.
     this.moved = (await this.store.get("transfer")) || null;
     if (this.isMoved()) return;
@@ -2164,7 +2164,7 @@ export class Client {
   async bigEvent(params) {
     // Tor mode: one of the two onion relays (strfry, bitcoiner.social) refuses events over 64 KB.
     if (params.content.length > (this.tor ? 60000 : INLINE_MAX) && this.canBlob()) {
-      const meta = await encryptAndUpload(te.encode(params.content), { name: "event", mime: "application/octet-stream" });
+      const meta = await encryptAndUpload(te.encode(params.content), { name: "event", mime: "application/octet-stream" }, { retryMs: 0 }); // in the queue: not held
       params = { ...params, content: BLOB_PREFIX + JSON.stringify(meta) };
     }
     return signEvent(params);
